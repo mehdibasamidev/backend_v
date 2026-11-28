@@ -213,6 +213,8 @@ class ReferralReward(models.Model):
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, related_name="earned_referral_rewards")
     kind = models.CharField(max_length=10, choices=RewardKind.choices)
     value = models.DecimalField(max_digits=12, decimal_places=2)
+    telegram_notice_state = models.CharField(max_length=12, default="pending")
+    telegram_notice_attempted_at = models.DateTimeField(null=True, blank=True)
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:

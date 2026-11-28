@@ -26,6 +26,8 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, NetworkError, RetryAfter, TelegramError
 
 from apps.bot.services.admin_access import admin_chat_ids
+from apps.bot.services.broadcast import deliver_broadcasts
+from apps.bot.services.referral_notifier import notify_referral_rewards
 from apps.bot.services.formatting import duration_label
 from apps.vpn.models import PaymentProof, PaymentProofKindChoices, PaymentProofSourceChoices
 
@@ -44,12 +46,15 @@ _POLL_BATCH_SIZE = 20
 _NO_IMAGE_NOTE = "⚠️ تصویر فیش پیوست نشد؛ در پنل ادمین اپلیکیشن قابل مشاهده است."
 
 
-def review_keyboard(proof_id):
+def review_keyboard(proof_id, service_link=""):
     # admin_review.py splits this callback_data on ":" - keep the shape.
-    return InlineKeyboardMarkup([[
+    rows = [[
         InlineKeyboardButton("✅ تایید", callback_data=f"review:approve:{proof_id}"),
         InlineKeyboardButton("❌ رد", callback_data=f"review:reject:{proof_id}"),
-    ]])
+    ]]
+    if service_link.startswith(("https://", "http://")):
+        rows.append([InlineKeyboardButton("🔗 لینک سرویس", url=service_link)])
+    return InlineKeyboardMarkup(rows)
 
 
 # ---------------------------------------------------------------------------
@@ -126,6 +131,7 @@ class _Announcement:
     image: bytes | None
     filename: str
     has_receipt_image: bool
+    service_link: str = ""
 
     def caption(self):
         return _compose(self.fixed, self.free, CAPTION_LIMIT - REVIEW_SUFFIX_RESERVE)
@@ -160,9 +166,9 @@ def _load_announcement(proof_id):
         # Recorded on the proof, not guessed from the profile: a buyer who
         # connected their app account to Telegram has a profile too.
         "منبع: 🤖 ربات تلگرام" if proof.source == PaymentProofSourceChoices.BOT else "منبع: 📱 اپلیکیشن",
-        f"کاربر: {_buyer_label(buyer, profile)}",
+        f"کاربر: {_cut(_buyer_label(buyer, profile), 100)}",
         f"مبلغ انتقال بانکی: {_amount_label(proof.amount)}",
-        f"پلن: {_plan_label(subscription)}",
+        f"پلن: {_cut(_plan_label(subscription), 120)}",
     ]
     reward = getattr(proof, "reward_use", None)
     if reward:
@@ -171,15 +177,25 @@ def _load_announcement(proof_id):
         if reward.discount_amount:
             fixed.append(f"تخفیف معرفی: {_amount_label(reward.discount_amount)}")
     if is_renewal:
-        extras = []
-        if proof.extra_days:
-            extras.append(f"+{proof.extra_days} روز")
-        if proof.extra_gb:
-            extras.append(f"+{proof.extra_gb} GB")
-        if extras:
-            fixed.append(f"تمدید: {' / '.join(extras)}")
+        renewal_volume = f"{proof.extra_gb} GB" if proof.extra_gb else "حجم نامحدود"
+        fixed.extend([
+            f"دورهٔ جدید: {duration_label(proof.extra_days or 0)} / {renewal_volume}",
+            f"شناسه سرویس: {subscription.pk}",
+            f"شناسه کاربر: {buyer.pk}",
+        ])
+        if profile:
+            fixed.append(f"شناسه تلگرام: {profile.telegram_user_id}")
+        if subscription.xui_client_email:
+            fixed.append(f"نام سرویس در پنل: {_cut(subscription.xui_client_email, 60)}")
+        if not subscription.subscription_link:
+            fixed.append("لینک سرویس در دسترس نیست")
 
     free = []
+    if is_renewal:
+        if buyer.phone_number:
+            free.append(("تلفن: ", buyer.phone_number))
+        elif buyer.email:
+            free.append(("ایمیل: ", buyer.email))
     if proof.receipt_text:
         free.append(("متن/کد پیگیری: ", proof.receipt_text))
     if proof.ai_checked:
@@ -207,6 +223,7 @@ def _load_announcement(proof_id):
         image=image,
         filename=filename,
         has_receipt_image=bool(proof.receipt_image),
+        service_link=subscription.subscription_link if is_renewal else "",
     )
 
 
@@ -286,7 +303,7 @@ class _Sender:
     def __init__(self, bot, proof_id, announcement):
         self.bot = bot
         self.announcement = announcement
-        self.keyboard = review_keyboard(proof_id)
+        self.keyboard = review_keyboard(proof_id, announcement.service_link)
         if announcement.image is not None:
             self.modes = ["photo", "document", "text"]
         else:
@@ -452,4 +469,12 @@ async def run_proof_notifier(bot, *, interval=10, grace=15):
             raise
         except Exception:
             logger.exception("Payment proof notifier tick failed; retrying in %ss", interval)
+        try:
+            await notify_referral_rewards(bot)
+        except Exception:
+            logger.exception("Referral reward notification tick failed")
+        try:
+            await deliver_broadcasts(bot)
+        except Exception:
+            logger.exception("Telegram broadcast tick failed")
         await asyncio.sleep(interval)

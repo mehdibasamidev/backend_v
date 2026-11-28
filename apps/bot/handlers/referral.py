@@ -126,7 +126,7 @@ async def my_referral_code(update: Update, context: ContextTypes.DEFAULT_TYPE):
     offer = await sync_to_async(_referral_reward_offer)()
     if offer:
         text += (
-            "\n\nاگر دوستت با کدت ثبت‌نام کند، بعد از تأیید اولین خرید پرداختی‌اش در اپ، "
+            "\n\nاگر دوستت با کدت ثبت‌نام کند، بعد از تأیید اولین خرید پرداختی‌اش، "
             f"{offer} پاداش می‌گیری."
         )
 

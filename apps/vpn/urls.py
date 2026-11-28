@@ -1,4 +1,5 @@
 from django.urls import path
+from apps.vpn.views.admin_users import AdminTelegramBroadcastView, AdminUserDetailView, AdminUserListView
 
 from apps.vpn.views.plans import VpnPlanListView, CustomPlanOptionsView, CustomPlanQuoteView
 from apps.vpn.views.checkout import CheckoutQuoteView, CheckoutView, RenewSubscriptionView
@@ -72,6 +73,9 @@ urlpatterns = [
 
     # Mirror of the 3x-ui panel's inbounds, and the groups plans provision
     # onto. sync/ stays ahead of any parameterised inbounds/ route.
+    path("vpn/admin/telegram-broadcasts/", AdminTelegramBroadcastView.as_view(), name="vpn-admin-telegram-broadcasts"),
+    path("vpn/admin/users/", AdminUserListView.as_view(), name="vpn-admin-users"),
+    path("vpn/admin/users/<uuid:user_id>/", AdminUserDetailView.as_view(), name="vpn-admin-user"),
     path("vpn/admin/inbounds/sync/", AdminInboundSyncView.as_view(), name="vpn-admin-inbound-sync"),
     path("vpn/admin/inbounds/", AdminInboundListView.as_view(), name="vpn-admin-inbound-list"),
     path(

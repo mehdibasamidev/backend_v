@@ -14,6 +14,7 @@ from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db import close_old_connections, transaction
 from django.utils import timezone
+from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
 from apps.bot.services.formatting import rtl_line, service_label
 from apps.vpn.models import (
@@ -260,7 +261,12 @@ async def _sweep_one(bot, subscription_id, client_email, semaphore):
         if reminder is None:
             return
         try:
-            await bot.send_message(chat_id=reminder["chat_id"], text=reminder["text"])
+            await bot.send_message(
+                chat_id=reminder["chat_id"], text=reminder["text"],
+                reply_markup=InlineKeyboardMarkup([[
+                    InlineKeyboardButton("♻️ تمدید این سرویس", callback_data=f"sub:renew:{subscription_id}"),
+                ]]),
+            )
         except BaseException:
             await asyncio.shield(sync_to_async(_release_claim)(
                 subscription_id, reminder["claimed_at"], reminder["fields"],

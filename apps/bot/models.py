@@ -256,3 +256,20 @@ class TelegramBotSettings(models.Model):
         if not (self.bot_username and self.detected_bot_username):
             return None
         return self.bot_username.lower() == self.detected_bot_username.lower()
+
+
+class TelegramBroadcast(models.Model):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    message = models.TextField(max_length=4000)
+    created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+
+class TelegramBroadcastDelivery(models.Model):
+    broadcast = models.ForeignKey(TelegramBroadcast, on_delete=models.CASCADE, related_name="deliveries")
+    chat_id = models.BigIntegerField()
+    state = models.CharField(max_length=12, default="pending")
+    next_attempt_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        indexes = [models.Index(fields=["state", "next_attempt_at"])]

@@ -1,0 +1,140 @@
+from django.contrib.auth import get_user_model
+from django.db.models import Exists, OuterRef, Prefetch, Q
+from django.shortcuts import get_object_or_404
+from rest_framework import serializers
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.permissions import IsAdminUser
+from rest_framework.views import APIView
+
+from apps.bot.services.broadcast import queue_broadcast
+from apps.referral.models import Referral
+from apps.referral.services.rewards import wallet_balance
+from apps.vpn.models import PaymentProof, SubscriptionStatusChoices, UserVpnSubscription
+from config.utils.response import SuccessResponse
+
+
+def identity(user):
+    telegram = getattr(user, "telegram_profile", None)
+    return {
+        "id": str(user.pk),
+        "name": user.full_name or user.get_full_name() or (
+            telegram.telegram_first_name if telegram else ""
+        ),
+        "username": user.username,
+        "email": user.email,
+        "phone": user.phone_number,
+        "telegram_id": str(telegram.telegram_user_id) if telegram else None,
+        "telegram_username": telegram.telegram_username if telegram else None,
+        "telegram_name": telegram.telegram_first_name if telegram else None,
+    }
+
+
+def services(user):
+    return [{
+        "name": sub.label or (sub.plan.name if sub.plan else str(sub.pk)),
+        "id": str(sub.pk),
+        "status": sub.status,
+        "active": sub.status == SubscriptionStatusChoices.ACTIVE
+        and not sub.is_expired and not sub.panel_client_missing_at,
+        "purchased": sub.purchase_approved,
+        "link": sub.subscription_link,
+        "expires_at": sub.expires_at,
+        "remaining_gb": sub.remaining_volume_gb,
+    } for sub in user.vpn_subscriptions.all()]
+
+
+class AdminUserListView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def get(self, request):
+        users = get_user_model().objects.select_related("telegram_profile").order_by("-date_joined", "pk")
+        term = request.query_params.get("search", "").strip()[:150].lstrip("@")
+        if term:
+            match = (
+                Q(full_name__icontains=term) | Q(username__icontains=term)
+                | Q(email__icontains=term) | Q(phone_number__icontains=term)
+                | Q(telegram_profile__telegram_username__icontains=term)
+                | Q(telegram_profile__telegram_first_name__icontains=term)
+            )
+            if term.isascii() and term.isdigit() and len(term) <= 18:
+                match |= Q(telegram_profile__telegram_user_id=int(term))
+            users = users.filter(match)
+
+        paginator = PageNumberPagination()
+        paginator.page_size = 30
+        page = paginator.paginate_queryset(users, request)
+        return SuccessResponse(data={
+            "items": [identity(user) for user in page],
+            "has_next": paginator.page.has_next(),
+        })
+
+
+class AdminUserDetailView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def get(self, request, user_id):
+        subscriptions = UserVpnSubscription.objects.select_related("plan").annotate(
+            purchase_approved=Exists(PaymentProof.objects.filter(
+                subscription_id=OuterRef("pk"), kind="purchase", is_approved=True,
+            )),
+        ).order_by("-created_at", "pk")
+        referrals = Referral.objects.select_related(
+            "referred_user__telegram_profile", "code", "reward",
+        ).prefetch_related(Prefetch("referred_user__vpn_subscriptions", queryset=subscriptions))
+        user = get_object_or_404(
+            get_user_model().objects.select_related("telegram_profile", "referral_source__referrer")
+            .prefetch_related(
+                Prefetch("vpn_subscriptions", queryset=subscriptions),
+                Prefetch("referrals_made", queryset=referrals),
+            ),
+            pk=user_id,
+        )
+        invited = []
+        for referral in user.referrals_made.all():
+            reward = getattr(referral, "reward", None)
+            referred_services = services(referral.referred_user)
+            invited.append({
+                "user": identity(referral.referred_user),
+                "code": referral.code.code,
+                "joined_at": referral.created_at,
+                "rewarded": bool(reward or referral.is_rewarded),
+                "reward_kind": reward.kind if reward else None,
+                "reward_value": str(reward.value) if reward else None,
+                "reward_note": referral.reward_note,
+                "purchased": any(service["purchased"] for service in referred_services),
+                "services": referred_services,
+            })
+
+        source = getattr(user, "referral_source", None)
+        return SuccessResponse(data={
+            **identity(user),
+            "bio": user.biography,
+            "active": user.is_active,
+            "staff": user.is_staff,
+            "email_verified": user.is_email_verified,
+            "phone_verified": user.is_phone_verified,
+            "joined_at": user.date_joined,
+            "last_login": user.last_login,
+            "last_seen": user.last_seen,
+            "referred_by": str(source.referrer) if source and source.referrer else None,
+            "wallet_balance": str(wallet_balance(user)),
+            "services": services(user),
+            "referrals": invited,
+        })
+
+
+class BroadcastSerializer(serializers.Serializer):
+    request_id = serializers.UUIDField()
+    message = serializers.CharField(max_length=2000)
+
+
+class AdminTelegramBroadcastView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def post(self, request):
+        serializer = BroadcastSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        broadcast, count = queue_broadcast(
+            admin=request.user, **serializer.validated_data,
+        )
+        return SuccessResponse(data={"id": str(broadcast.pk), "recipient_count": count})

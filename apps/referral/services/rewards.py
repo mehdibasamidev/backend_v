@@ -5,7 +5,7 @@ from django.db.models import Q, Sum
 from django.utils import timezone
 
 from apps.referral.models import CheckoutRewardUse, Referral, ReferralReward, ReferralSettings, RewardKind
-from apps.vpn.models import PaymentProof, PaymentProofKindChoices, PaymentProofSourceChoices
+from apps.vpn.models import PaymentProof, PaymentProofKindChoices
 from config.utils.exceptions import BadRequestException
 
 
@@ -31,7 +31,6 @@ def _purchase_referral(buyer_id):
 def lock_purchase_referral(proof):
     if (
         proof.kind != PaymentProofKindChoices.PURCHASE
-        or proof.source != PaymentProofSourceChoices.APP
         or proof.amount == ZERO
     ):
         return None
@@ -55,26 +54,29 @@ def lock_purchase_referral(proof):
     return None
 
 
-def award_first_purchase(proof, referral):
-    if referral is None or referral.is_rewarded:
-        return
-    policy = ReferralSettings.get_solo()
-    if policy.reward_kind == RewardKind.DISABLED:
-        return
-    amount = proof.amount if proof.amount is not None else proof.subscription.price
-    if amount <= ZERO:
-        return
-
-    # Include legacy receipts whose amount lived only on the subscription.
-    # Wallet-only orders cannot earn new credit for someone else.
-    earlier_purchase = PaymentProof.objects.filter(
-        subscription__user_id=referral.referred_user_id,
+def paid_purchases(buyer_id):
+    return PaymentProof.objects.filter(
+        subscription__user_id=buyer_id,
         kind=PaymentProofKindChoices.PURCHASE,
-        source=PaymentProofSourceChoices.APP,
         is_approved=True,
     ).filter(Q(amount__gt=ZERO) | Q(amount__isnull=True, subscription__price__gt=ZERO))
-    if earlier_purchase.exclude(pk=proof.pk).exists():
-        return
+
+
+def award_first_purchase(proof, referral, *, policy=None):
+    if referral is None or referral.is_rewarded:
+        return False
+    policy = policy or ReferralSettings.get_solo()
+    if policy.reward_kind == RewardKind.DISABLED:
+        return False
+    amount = proof.amount if proof.amount is not None else proof.subscription.price
+    if amount <= ZERO:
+        return False
+
+    first = paid_purchases(referral.referred_user_id).order_by(
+        "reviewed_at", "created_at", "pk",
+    ).values_list("pk", flat=True).first()
+    if first != proof.pk:
+        return False
 
     ReferralReward.objects.create(
         referral=referral, purchase=proof, user_id=referral.referrer_id,
@@ -83,6 +85,7 @@ def award_first_purchase(proof, referral):
     referral.is_rewarded = True
     referral.rewarded_at = timezone.now()
     referral.save(update_fields=["is_rewarded", "rewarded_at"])
+    return True
 
 
 def wallet_balance(user):

@@ -55,10 +55,9 @@ class ReferralWalletTests(TestCase):
             "request_id": quote["request_id"], **kwargs,
         }, format="multipart")
 
-    def test_only_first_successful_app_purchase_earns_credit(self):
+    def test_only_first_successful_purchase_across_channels_earns_credit(self):
         reject_payment_proof(self._order())
-        self._approve(self._order(source=PaymentProofSourceChoices.BOT))
-        unpaid = self._order()
+        unpaid = self._order(source=PaymentProofSourceChoices.BOT)
         with patch("apps.vpn.services.review.activate_subscription", side_effect=BadRequestException("Panel offline")):
             with self.assertRaises(BadRequestException):
                 approve_payment_proof(unpaid)
