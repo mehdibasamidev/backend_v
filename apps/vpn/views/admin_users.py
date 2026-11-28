@@ -10,7 +10,8 @@ from apps.bot.services.broadcast import queue_broadcast
 from apps.referral.models import Referral
 from apps.referral.services.rewards import wallet_balance
 from apps.vpn.models import PaymentProof, SubscriptionStatusChoices, UserVpnSubscription
-from config.utils.response import SuccessResponse
+from apps.vpn.services.admin_revenue import PERIODS, revenue_report, user_payments
+from config.utils.response import BadRequestResponse, SuccessResponse
 
 
 def identity(user):
@@ -117,6 +118,7 @@ class AdminUserDetailView(APIView):
             "last_login": user.last_login,
             "last_seen": user.last_seen,
             "referred_by": str(source.referrer) if source and source.referrer else None,
+            "payments": user_payments(user),
             "wallet_balance": str(wallet_balance(user)),
             "services": services(user),
             "referrals": invited,
@@ -138,3 +140,12 @@ class AdminTelegramBroadcastView(APIView):
             admin=request.user, **serializer.validated_data,
         )
         return SuccessResponse(data={"id": str(broadcast.pk), "recipient_count": count})
+
+class AdminRevenueView(APIView):
+    permission_classes = [IsAdminUser]
+
+    def get(self, request):
+        period = request.query_params.get("period", "day")
+        if period not in PERIODS:
+            return BadRequestResponse(message="Choose day, week, month or year.")
+        return SuccessResponse(data={"items": revenue_report(period)})
