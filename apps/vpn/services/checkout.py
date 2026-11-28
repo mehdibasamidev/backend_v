@@ -1,3 +1,4 @@
+import requests
 from django.db import transaction
 
 from apps.referral.models import CheckoutRewardUse, RewardKind
@@ -16,6 +17,8 @@ from apps.vpn.services.pricing import (
     calculate_custom_plan_price,
     renewal_quote,
 )
+from apps.vpn.services.provisioning import fetch_client_traffic, mark_panel_client_missing
+from apps.vpn.services.xui_client import XuiApiException, XuiClientNotFound
 from config.utils.exceptions import BadRequestException
 
 
@@ -134,7 +137,6 @@ def create_paid_order(
     return subscription, proof
 
 
-@transaction.atomic
 def create_renewal_order(
     *,
     user,
@@ -148,20 +150,22 @@ def create_renewal_order(
     customer never picks days or GB; renewal_quote decides both and the
     price. Approval resets the service (see review.approve_payment_proof).
     """
-    subscription, extra_days, extra_gb, price = default_renewal_quote(
-        user=user, subscription_id=subscription_id, lock=True,
-    )
-    proof = PaymentProof.objects.create(
-        subscription=subscription,
-        kind=PaymentProofKindChoices.RENEWAL,
-        amount=price,
-        extra_days=extra_days,
-        extra_gb=extra_gb,
-        receipt_image=receipt_image,
-        receipt_text=receipt_text,
-        source=source,
-    )
-    return subscription, proof
+    ensure_renewal_client(user=user, subscription_id=subscription_id)
+    with transaction.atomic():
+        subscription, extra_days, extra_gb, price = default_renewal_quote(
+            user=user, subscription_id=subscription_id, lock=True,
+        )
+        proof = PaymentProof.objects.create(
+            subscription=subscription,
+            kind=PaymentProofKindChoices.RENEWAL,
+            amount=price,
+            extra_days=extra_days,
+            extra_gb=extra_gb,
+            receipt_image=receipt_image,
+            receipt_text=receipt_text,
+            source=source,
+        )
+        return subscription, proof
 
 
 def queued_renewal(subscription):
@@ -188,6 +192,10 @@ def current_period_used_up(subscription):
 
 
 def _check_renewable(subscription):
+    if subscription.panel_client_missing_at:
+        raise RenewalUnavailable("service_removed", "This service was removed from the panel.")
+    if subscription.is_hidden:
+        raise RenewalUnavailable("service_removed", "This service was removed.")
     if not subscription.xui_client_email:
         raise RenewalUnavailable(
             "not_activated",
@@ -205,6 +213,23 @@ def _check_renewable(subscription):
             "already_queued",
             "A renewal is already paid for and starts when the current period ends",
         )
+
+
+def ensure_renewal_client(*, user, subscription_id):
+    subscription = UserVpnSubscription.objects.filter(pk=subscription_id, user=user).first()
+    if subscription is None:
+        raise BadRequestException("Subscription not found")
+    if subscription.panel_client_missing_at:
+        raise RenewalUnavailable("service_removed", "This service was removed from the panel.")
+    if not subscription.xui_client_email or subscription.is_hidden:
+        _check_renewable(subscription)
+    try:
+        fetch_client_traffic(subscription.xui_client_email)
+    except XuiClientNotFound as exc:
+        mark_panel_client_missing(subscription)
+        raise RenewalUnavailable("service_removed", "This service was removed from the panel.") from exc
+    except (requests.RequestException, XuiApiException, ValueError) as exc:
+        raise RenewalUnavailable("panel_unreachable", "Could not verify the service. Please try again.") from exc
 
 
 def default_renewal_quote(*, user, subscription_id, lock=False):

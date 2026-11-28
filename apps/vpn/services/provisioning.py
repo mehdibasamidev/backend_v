@@ -425,9 +425,10 @@ def mark_panel_client_missing(subscription):
     """
     subscription.status = SubscriptionStatusChoices.CANCELLED
     subscription.subscription_link = ""
-    subscription.panel_client_missing_at = timezone.now()
+    subscription.panel_client_missing_at = subscription.panel_client_missing_at or timezone.now()
+    subscription.hidden_at = subscription.hidden_at or subscription.panel_client_missing_at
     subscription.save(update_fields=[
-        "status", "subscription_link", "panel_client_missing_at", "updated_at",
+        "status", "subscription_link", "panel_client_missing_at", "hidden_at", "updated_at",
     ])
     return subscription
 

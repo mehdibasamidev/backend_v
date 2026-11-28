@@ -25,15 +25,11 @@ def _is_enabled():
 
 def _needs_sync(subscription, max_age):
     """
-    Only ACTIVE, provisioned subscriptions whose local copy has gone stale.
-
-    Expired/rejected ones are skipped on read paths on purpose: they change
-    rarely, and reviving one is the periodic command's job - not something
-    worth a panel round-trip on every dashboard load.
+    Refresh active and expired clients so deleted links disappear from the list.
     """
     if not subscription.xui_client_email:
         return False
-    if subscription.status != SubscriptionStatusChoices.ACTIVE:
+    if subscription.status not in (SubscriptionStatusChoices.ACTIVE, SubscriptionStatusChoices.EXPIRED):
         return False
     if subscription.last_synced_at is None:
         return True
@@ -57,15 +53,15 @@ def lazy_sync(subscriptions):
         served as-is. A dashboard showing five-minute-old traffic beats a
         dashboard showing an error.
 
-    Mutates and returns the list that was passed in.
+    Updates each service and returns the entries still visible to the customer.
     """
     if not _is_enabled() or not subscriptions:
-        return subscriptions
+        return [s for s in subscriptions if not s.is_hidden]
 
     max_age = _max_age_seconds()
     stale = [s for s in subscriptions if _needs_sync(s, max_age)]
     if not stale:
-        return subscriptions
+        return [s for s in subscriptions if not s.is_hidden]
 
     max_workers = min(len(stale), getattr(settings, "VPN_LAZY_SYNC_WORKERS", 5))
     results = {}
@@ -106,4 +102,4 @@ def lazy_sync(subscriptions):
                 "Could not apply synced traffic for %s: %s", subscription.id, exc
             )
 
-    return subscriptions
+    return [s for s in subscriptions if not s.is_hidden]

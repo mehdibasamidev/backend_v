@@ -47,7 +47,7 @@ urlpatterns = [
         SubscriptionConfigsView.as_view(),
         name="vpn-subscription-configs",
     ),
-    # DELETE only - a soft "clear from my list", not a real deletion.
+    # DELETE a finished panel service while preserving its payment history.
     path(
         "vpn/subscriptions/<uuid:subscription_id>/",
         HideSubscriptionView.as_view(),

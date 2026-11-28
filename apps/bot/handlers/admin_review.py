@@ -1,7 +1,7 @@
 import logging
 
 from asgiref.sync import sync_to_async
-from telegram import Update
+from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from apps.bot.services.formatting import rtl_line, service_label, duration_label
@@ -109,6 +109,7 @@ async def review(update: Update, context: ContextTypes.DEFAULT_TYPE):
     link_line = (
         f"\nلینک ساب: {subscription.subscription_link}" if subscription.subscription_link else ""
     )
+    buyer_keyboard = None
     if action == "approve":
         result_text = "✅ تایید شد و روی پنل اعمال شد."
         amounts = (
@@ -139,9 +140,20 @@ async def review(update: Update, context: ContextTypes.DEFAULT_TYPE):
             buyer_text = (
                 "🎉 پرداختت تایید شد و سرویست فعال شد!\n"
                 f"{service_line}\n"
-                f"لینک ساب: {subscription.subscription_link}\n"
                 f"مدت: {duration_label(subscription.duration_days)}"
             )
+            if subscription.subscription_link:
+                link = subscription.subscription_link
+                buyer_text += (
+                    f"\n\n🔗 لینک اشتراک شما\n{link}\n\n"
+                    "راهنما: لینک را کپی کن و در برنامهٔ اتصال، گزینهٔ افزودن اشتراک از لینک را بزن."
+                )
+                if len(link.encode("utf-16-le")) // 2 <= 256:
+                    buyer_keyboard = InlineKeyboardMarkup([[
+                        InlineKeyboardButton("📋 کپی لینک اشتراک", copy_text=CopyTextButton(link)),
+                    ]])
+                else:
+                    buyer_text += "\nبرای کپی، روی لینک نگه‌دار."
     else:
         result_text = "❌ رد شد."
         buyer_text = (
@@ -154,4 +166,7 @@ async def review(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     telegram_profile = await sync_to_async(lambda: getattr(subscription.user, "telegram_profile", None))()
     if telegram_profile:
-        await context.bot.send_message(chat_id=telegram_profile.telegram_user_id, text=buyer_text)
+        await context.bot.send_message(
+            chat_id=telegram_profile.telegram_user_id, text=buyer_text,
+            reply_markup=buyer_keyboard, disable_web_page_preview=True,
+        )

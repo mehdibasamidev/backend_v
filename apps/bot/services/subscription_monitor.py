@@ -13,6 +13,7 @@ from datetime import timedelta
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db import close_old_connections, transaction
+from django.db.models import Q
 from django.utils import timezone
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
@@ -52,8 +53,14 @@ def _active_subscriptions():
     close_old_connections()
     return list(
         UserVpnSubscription.objects.filter(
-            status=SubscriptionStatusChoices.ACTIVE,
-            hidden_at__isnull=True,
+            hidden_at__isnull=True, panel_client_missing_at__isnull=True,
+        ).filter(
+            Q(status=SubscriptionStatusChoices.ACTIVE)
+            | (
+                Q(status=SubscriptionStatusChoices.EXPIRED)
+                & (Q(last_synced_at__isnull=True)
+                   | Q(last_synced_at__lt=timezone.now() - timedelta(days=1)))
+            )
         )
         .exclude(xui_client_email__isnull=True)
         .exclude(xui_client_email="")
@@ -148,7 +155,7 @@ def _claim_due_reminder(subscription_id):
                 "🔔 یادآوری\n"
                 + rtl_line(f"سرویس: {title}") + "\n\n"
                 + "\n".join(details)
-                + "\n\nبرای تمدید، وارد «سرویس‌های من» در بات شو."
+                + "\n\nبرای تمدید، دکمهٔ پایین را بزن."
             ),
             "claimed_at": now,
             "fields": fields,

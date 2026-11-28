@@ -1,3 +1,5 @@
+import requests
+from django.db import transaction
 from django.utils import timezone
 from rest_framework.views import APIView
 from rest_framework.permissions import IsAuthenticated
@@ -7,6 +9,8 @@ from drf_yasg.utils import swagger_auto_schema
 from apps.vpn.models import UserVpnSubscription
 from apps.vpn.serializers.subscriptions import UserVpnSubscriptionSerializer
 from apps.vpn.services.lazy_sync import lazy_sync
+from apps.vpn.services.provisioning import mark_panel_client_missing
+from apps.vpn.services.xui_client import ThreeXUiClient, XuiApiException, XuiClientNotFound
 from config.utils.custom_serializers import create_response_serializer
 from config.utils.pagination import StandardResultsSetPagination
 from config.utils.response import (
@@ -42,7 +46,7 @@ class UserVpnSubscriptionListView(APIView):
             UserVpnSubscription.objects
             # hidden_at is the customer's own "clear this from my list"
             # flag - the row still exists for the admin.
-            .filter(user=request.user, hidden_at__isnull=True)
+            .filter(user=request.user, hidden_at__isnull=True, panel_client_missing_at__isnull=True)
             .select_related("plan")
             .prefetch_related("payment_proofs")
             .order_by("-created_at")
@@ -54,7 +58,7 @@ class UserVpnSubscriptionListView(APIView):
         # Refresh this page from the panel before serializing, so the user
         # sees live traffic rather than whatever the last cron run stored.
         # Throttled and failure-tolerant - see services/lazy_sync.py.
-        lazy_sync(page)
+        page = lazy_sync(page)
 
         serializer = UserVpnSubscriptionSerializer(
             page, many=True, context={'request': request}
@@ -64,7 +68,7 @@ class UserVpnSubscriptionListView(APIView):
 
 class HideSubscriptionView(APIView):
     """
-    Lets a customer clear a finished service out of their list.
+    Removes a finished service from the panel and hides it from the customer.
 
     Soft delete on purpose: the row carries the PaymentProof records that
     prove they paid, so removing it outright would destroy the only
@@ -79,9 +83,10 @@ class HideSubscriptionView(APIView):
             "from the caller's own list."
         ),
     )
+    @transaction.atomic
     def delete(self, request, subscription_id):
         try:
-            subscription = UserVpnSubscription.objects.get(
+            subscription = UserVpnSubscription.objects.select_for_update().get(
                 id=subscription_id, user=request.user,
             )
         except UserVpnSubscription.DoesNotExist:
@@ -99,6 +104,23 @@ class HideSubscriptionView(APIView):
                 )
             )
 
-        subscription.hidden_at = timezone.now()
-        subscription.save(update_fields=["hidden_at", "updated_at"])
+        if subscription.payment_proofs.filter(is_approved__isnull=True).exists() or (
+            subscription.payment_proofs.filter(kind="renewal", is_approved=True, applied_at__isnull=True).exists()
+        ):
+            return BadRequestResponse(message="A payment or renewal is still in progress.")
+        if subscription.xui_client_email and not subscription.panel_client_missing_at:
+            client = ThreeXUiClient()
+            try:
+                client.get_traffic(subscription.xui_client_email)
+                client.delete_client(subscription.xui_client_email)
+            except XuiClientNotFound:
+                pass
+            except (requests.RequestException, XuiApiException, ValueError):
+                return BadRequestResponse(
+                    message="Could not delete the service from the panel. Please try again.",
+                )
+            mark_panel_client_missing(subscription)
+        else:
+            subscription.hidden_at = timezone.now()
+            subscription.save(update_fields=["hidden_at", "updated_at"])
         return SuccessResponse(message="Removed from your list")

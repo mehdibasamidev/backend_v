@@ -20,6 +20,7 @@ from apps.vpn.models import PaymentProof, UserVpnSubscription
 from apps.vpn.services.checkout import (
     current_period_used_up,
     default_renewal_quote,
+    ensure_renewal_client,
     renewal_info,
 )
 from apps.vpn.services.pricing import RenewalUnavailable
@@ -53,7 +54,7 @@ async def list_subscriptions(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
         subscriptions = list(
             UserVpnSubscription.objects
-            .filter(user=profile.user, hidden_at__isnull=True)
+            .filter(user=profile.user, hidden_at__isnull=True, panel_client_missing_at__isnull=True)
             .select_related("plan")
             .annotate(
                 has_pending_proof=Exists(
@@ -155,6 +156,8 @@ async def list_subscriptions(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
 
 RENEWAL_UNAVAILABLE_FA = {
+    "service_removed": "این سرویس از پنل حذف شده و دیگر قابل تمدید نیست. برای ادامه سرویس جدید بخر.",
+    "panel_unreachable": "فعلاً نتونستم سرویس رو در پنل بررسی کنم. دوباره تلاش کن.",
     "not_activated": "این سرویس هنوز فعال نشده.",
     "pending_review": "یک فیش برای این سرویس در انتظار بررسی ادمینه.",
     "already_queued": "تمدید این سرویس قبلاً پرداخت شده و بعد از تموم شدن دوره فعلی خودکار فعال میشه.",
@@ -173,6 +176,7 @@ async def start_renewal(update: Update, context: ContextTypes.DEFAULT_TYPE):
         profile = get_or_create_telegram_user(update.effective_user)
         if profile is None:
             return None
+        ensure_renewal_client(user=profile.user, subscription_id=subscription_id)
         subscription, extra_days, extra_gb, price = default_renewal_quote(
             user=profile.user, subscription_id=subscription_id,
         )

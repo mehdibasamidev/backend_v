@@ -16,8 +16,11 @@ from apps.vpn.services.checkout import (
     create_paid_order,
     create_renewal_order,
     current_period_used_up,
+    default_renewal_quote,
+    ensure_renewal_client,
     purchase_plan_and_price,
 )
+from apps.vpn.services.pricing import RenewalUnavailable
 from config.utils.custom_serializers import create_response_serializer
 from config.utils.exceptions import AppException
 from config.utils.response import (
@@ -172,6 +175,16 @@ class RenewSubscriptionView(APIView):
     parser_classes = [MultiPartParser]
     renderer_classes = [JSONRenderer]
 
+    def get(self, request, subscription_id):
+        try:
+            ensure_renewal_client(user=request.user, subscription_id=subscription_id)
+            default_renewal_quote(user=request.user, subscription_id=subscription_id)
+        except RenewalUnavailable as exc:
+            return BadRequestResponse(message=exc.message, code=exc.reason)
+        except AppException as exc:
+            return BadRequestResponse(message=exc.message)
+        return SuccessResponse()
+
     @swagger_auto_schema(request_body=RenewalSerializer)
     def post(self, request, subscription_id):
         serializer = RenewalSerializer(data=request.data)
@@ -187,6 +200,8 @@ class RenewSubscriptionView(APIView):
                 receipt_text=data.get("receipt_text", ""),
                 source=PaymentProofSourceChoices.APP,
             )
+        except RenewalUnavailable as exc:
+            return BadRequestResponse(message=exc.message, code=exc.reason)
         except AppException as e:
             return BadRequestResponse(message=e.message)
 
