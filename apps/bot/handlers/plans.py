@@ -1,6 +1,5 @@
-from apps.bot.handlers.payment import show_payment_offer
+from apps.bot.handlers.payment import purchase_wallet_preview, show_payment_offer
 from asgiref.sync import sync_to_async
-from django.conf import settings
 from telegram import Update
 from telegram.ext import ContextTypes
 from apps.bot.services.formatting import fa_price, duration_label
@@ -31,10 +30,11 @@ async def show_plan_detail(update: Update, context: ContextTypes.DEFAULT_TYPE):
     plan_id = query.data.split(":")[-1]
 
     def _get():
-        return VpnPlan.objects.get(id=plan_id, is_active=True)
+        plan = VpnPlan.objects.get(id=plan_id, is_active=True)
+        return plan, purchase_wallet_preview(update.effective_user.id, plan.price)
 
     try:
-        plan = await sync_to_async(_get)()
+        plan, wallet_preview = await sync_to_async(_get)()
     except VpnPlan.DoesNotExist:
         await query.edit_message_text("این پلن دیگه موجود نیست.")
         return
@@ -46,7 +46,7 @@ async def show_plan_detail(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"حجم: {volume_text}\n"
         f"مدت: {duration_label(plan.duration_days)}\n"
         f"کاربر همزمان: {users_text}\n"
-        f"قیمت: {fa_price(plan.price)}"
+        f"قیمت: {fa_price(plan.price)}{wallet_preview}"
     )
     await query.edit_message_text(text, reply_markup=plan_detail_keyboard(plan.id))
 
@@ -85,12 +85,4 @@ async def buy_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("این پلن دیگه موجود نیست.")
         return
 
-    text = (
-        f"📦 {plan.name}\n"
-        f"مبلغ قابل پرداخت: {fa_price(plan.price)}\n\n"
-        f"لطفاً این مبلغ رو کارت‌به‌کارت کن:\n"
-        f"شماره کارت: {settings.PAYMENT_CARD_NUMBER}\n"
-        f"به نام: {settings.PAYMENT_CARD_HOLDER}\n\n"
-        f"بعد از پرداخت، عکس فیش (یا کد پیگیری) رو همین‌جا بفرست تا سفارشت ثبت بشه."
-    )
-    await show_payment_offer(update, context, plan.price, text)
+    await show_payment_offer(update, context, plan.price, f"📦 {plan.name}", automatic_wallet=True)

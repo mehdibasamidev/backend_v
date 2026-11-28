@@ -3,13 +3,13 @@ import uuid
 from asgiref.sync import sync_to_async
 from django.core.files.base import ContentFile
 from django.conf import settings
-from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from apps.bot.models import TelegramProfile
-from apps.bot.services.formatting import fa_price
+from apps.bot.services.formatting import fa_decimal_amount, fa_price
 from apps.referral.models import RewardKind
-from apps.referral.services.rewards import quote_checkout_rewards
+from apps.referral.services.rewards import wallet_balance
 from apps.vpn.models import PaymentProofSourceChoices
 from config.utils.exceptions import AppException
 from apps.vpn.services.ai_receipt import analyze_payment_receipt
@@ -150,33 +150,94 @@ def _profile(telegram_user_id):
     return TelegramProfile.objects.select_related("user").get(telegram_user_id=telegram_user_id)
 
 
-async def show_payment_offer(update, context, price, text):
-    """Keep the bank transfer option and offer wallet credit when available."""
+def purchase_wallet_preview(telegram_user_id, price):
+    balance = available_wallet(telegram_user_id)
+    credit = min(balance, price)
+    if credit <= 0:
+        return ""
+    return (
+        f"\nاعتبار قابل استفاده برای این پلن: {_toman(credit)}"
+        f"\nمبلغ کارت‌به‌کارت: {_toman(price - credit)}"
+    )
+
+
+def available_wallet(telegram_user_id):
+    profile = TelegramProfile.objects.select_related("user").filter(
+        telegram_user_id=telegram_user_id, user__is_active=True,
+    ).first()
+    return max(wallet_balance(profile.user), 0) if profile else 0
+
+
+def _toman(amount):
+    return f"{fa_decimal_amount(amount)} تومان"
+
+
+def _payment_display(quote, heading=""):
+    text = (
+        f"قیمت سرویس: {_toman(quote['price'])}\n"
+        f"اعتبار قابل استفاده: {_toman(quote['balance'])}\n"
+        f"اعتبار اعمال‌شده: {_toman(quote['credit'])}\n"
+        f"مبلغ کارت‌به‌کارت: {_toman(quote['due'])}"
+    )
+    if heading:
+        text = f"{heading}\n\n{text}"
+    if quote["due"] == 0 and quote["credit"] > 0:
+        return text + "\n\nپرداخت بانکی و فیش لازم نیست.", InlineKeyboardMarkup([[
+            InlineKeyboardButton("ثبت سفارش با اعتبار", callback_data=f"pay:confirm:{quote['id'].hex}"),
+        ]])
+
+    card = str(settings.PAYMENT_CARD_NUMBER or "")
+    card_digits = "".join(char for char in card if char.isdecimal())
+    amount = f"{quote['due']:.2f}".rstrip("0").rstrip(".")
+    text += (
+        f"\n\nشماره کارت: {card}\n"
+        f"به نام: {settings.PAYMENT_CARD_HOLDER}\n"
+        "مبلغ بالا را واریز کن و فیش یا کد پیگیری را بفرست."
+    )
+    buttons = []
+    if card_digits:
+        buttons.append(InlineKeyboardButton("کپی شماره کارت", copy_text=CopyTextButton(card_digits)))
+    buttons.append(InlineKeyboardButton("کپی مبلغ به تومان", copy_text=CopyTextButton(amount)))
+    return text, InlineKeyboardMarkup([buttons])
+
+
+async def show_payment_offer(update, context, price, text, *, automatic_wallet=False):
+    """Apply wallet credit by default on new bot purchases."""
     query = update.callback_query
 
     def prepare():
         profile = _profile(update.effective_user.id)
-        credit = quote_checkout_rewards(profile.user, price)[0]
-        return profile.awaiting_action, credit
-
-    action, credit = await sync_to_async(prepare)()
-    keyboard = None
-    if credit > 0:
+        balance = max(wallet_balance(profile.user), 0)
+        action = profile.awaiting_action
         request_id = uuid.uuid4()
-        context.user_data["wallet_offer"] = {
-            "id": request_id,
-            "action": action,
-            "wallet_action": f"wallet:{request_id.hex[:12]}:{action}",
-            "price": price,
-            "credit": credit,
-            "due": price - credit,
-            "message_id": query.message.message_id,
-        }
+        wallet_action = f"wallet:{request_id.hex[:12]}:{action}"
+        if automatic_wallet and balance > 0 and price > 0:
+            profile.set_awaiting_action(wallet_action)
+        return action, balance, request_id, wallet_action
+
+    action, balance, request_id, wallet_action = await sync_to_async(prepare)()
+    credit = min(balance, price)
+    keyboard = None
+    quote = {
+        "id": request_id,
+        "action": action,
+        "wallet_action": wallet_action,
+        "price": price,
+        "balance": balance,
+        "credit": credit,
+        "due": price - credit,
+        "message_id": query.message.message_id,
+    }
+    if credit > 0:
+        context.user_data["wallet_offer"] = quote
+    else:
+        context.user_data.pop("wallet_offer", None)
+    if automatic_wallet:
+        text, keyboard = _payment_display(quote, heading=text)
+    elif credit > 0:
         keyboard = InlineKeyboardMarkup([[
             InlineKeyboardButton(f"استفاده از اعتبار ({fa_price(credit)})", callback_data=f"pay:wallet:{request_id.hex}"),
         ]])
-    else:
-        context.user_data.pop("wallet_offer", None)
     await query.edit_message_text(text, reply_markup=keyboard)
 
 
@@ -191,23 +252,7 @@ async def wallet_payment_callback(update, context):
     if action == "wallet" and profile.awaiting_action == quote["action"]:
         await query.answer()
         await sync_to_async(profile.set_awaiting_action)(quote["wallet_action"])
-        text = (
-            f"قیمت: {fa_price(quote['price'])}\n"
-            f"اعتبار مورد استفاده: {fa_price(quote['credit'])}\n"
-            f"مبلغ پرداخت بانکی: {fa_price(quote['due'])}"
-        )
-        keyboard = None
-        if quote["due"] == 0:
-            keyboard = InlineKeyboardMarkup([[
-                InlineKeyboardButton("ثبت سفارش با اعتبار", callback_data=f"pay:confirm:{token}"),
-            ]])
-            text += "\n\nپرداخت بانکی و فیش لازم نیست."
-        else:
-            text += (
-                f"\n\nشماره کارت: {settings.PAYMENT_CARD_NUMBER}\n"
-                f"به نام: {settings.PAYMENT_CARD_HOLDER}\n"
-                "فقط مبلغ پرداخت بانکی را واریز کن و فیش یا کد پیگیری را بفرست."
-            )
+        text, keyboard = _payment_display(quote)
         await query.edit_message_text(text, reply_markup=keyboard)
     elif action == "confirm" and profile.awaiting_action == quote["wallet_action"] and quote["due"] == 0:
         await query.answer()
