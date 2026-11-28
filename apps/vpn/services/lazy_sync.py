@@ -23,7 +23,7 @@ def _is_enabled():
     return getattr(settings, "VPN_LAZY_SYNC_ENABLED", True)
 
 
-def _needs_sync(subscription, max_age):
+def _needs_sync(subscription, max_age, *, force=False):
     """
     Refresh active and expired clients so deleted links disappear from the list.
     """
@@ -31,12 +31,12 @@ def _needs_sync(subscription, max_age):
         return False
     if subscription.status not in (SubscriptionStatusChoices.ACTIVE, SubscriptionStatusChoices.EXPIRED):
         return False
-    if subscription.last_synced_at is None:
+    if force or subscription.last_synced_at is None:
         return True
     return (timezone.now() - subscription.last_synced_at).total_seconds() > max_age
 
 
-def lazy_sync(subscriptions):
+def lazy_sync(subscriptions, *, force=False):
     """
     Refreshes a page of subscriptions straight from the panel before they're
     serialized, so the user sees live numbers instead of whatever the last
@@ -55,11 +55,11 @@ def lazy_sync(subscriptions):
 
     Updates each service and returns the entries still visible to the customer.
     """
-    if not _is_enabled() or not subscriptions:
+    if not subscriptions or (not force and not _is_enabled()):
         return [s for s in subscriptions if not s.is_hidden]
 
     max_age = _max_age_seconds()
-    stale = [s for s in subscriptions if _needs_sync(s, max_age)]
+    stale = [s for s in subscriptions if _needs_sync(s, max_age, force=force)]
     if not stale:
         return [s for s in subscriptions if not s.is_hidden]
 

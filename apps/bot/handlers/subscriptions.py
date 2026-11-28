@@ -17,7 +17,7 @@ from apps.bot.services.formatting import (
 )
 from apps.bot.services.keyboards import main_menu_keyboard, subscriptions_keyboard
 from apps.bot.services.registration import get_or_create_telegram_user
-from apps.vpn.models import PaymentProof, UserVpnSubscription
+from apps.vpn.models import PaymentProof, SubscriptionStatusChoices, UserVpnSubscription
 from apps.vpn.services.checkout import (
     current_period_used_up,
     default_renewal_quote,
@@ -26,16 +26,6 @@ from apps.vpn.services.checkout import (
 )
 from apps.vpn.services.pricing import RenewalUnavailable
 from apps.vpn.services.lazy_sync import lazy_sync
-
-
-STATUS_LABELS_FA = {
-    "pending_payment": "⏳ منتظر پرداخت",
-    "pending_approval": "🔍 در حال بررسی ادمین",
-    "active": "✅ فعال",
-    "expired": "⛔️ منقضی",
-    "rejected": "❌ رد شده",
-    "cancelled": "لغو شده",
-}
 
 
 def _amounts(days, volume_gb):
@@ -48,6 +38,13 @@ async def list_renewable_subscriptions(update: Update, context: ContextTypes.DEF
 
 
 async def list_subscriptions(update: Update, context: ContextTypes.DEFAULT_TYPE, *, renewal_only=False):
+    if update.callback_query:
+        await update.callback_query.answer()
+
+    statuses = [SubscriptionStatusChoices.ACTIVE]
+    if renewal_only:
+        statuses.append(SubscriptionStatusChoices.EXPIRED)
+
     def _get():
         profile = get_or_create_telegram_user(update.effective_user)
         if profile is None:
@@ -55,7 +52,7 @@ async def list_subscriptions(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
         subscriptions = list(
             UserVpnSubscription.objects
-            .filter(user=profile.user, hidden_at__isnull=True, panel_client_missing_at__isnull=True)
+            .filter(user=profile.user, status__in=statuses, hidden_at__isnull=True, panel_client_missing_at__isnull=True)
             .select_related("plan")
             .annotate(
                 has_pending_proof=Exists(
@@ -66,18 +63,17 @@ async def list_subscriptions(update: Update, context: ContextTypes.DEFAULT_TYPE,
             )
             .order_by("-created_at")[:20]
         )
-        # The old handler showed only stored figures. This refreshes stale
-        # active services from 3x-ui before rendering; it is throttled to one
-        # panel request/minute per service to protect the panel on refreshes.
-        subscriptions = lazy_sync(subscriptions)
+        subscriptions = lazy_sync(subscriptions, force=True)
+        if not renewal_only:
+            subscriptions = [
+                sub for sub in subscriptions
+                if sub.status == SubscriptionStatusChoices.ACTIVE and not sub.is_expired
+            ]
         for subscription in subscriptions:
             subscription.renewal = renewal_info(subscription)
         return subscriptions
 
     subs = await sync_to_async(_get)()
-
-    if update.callback_query:
-        await update.callback_query.answer()
 
     if subs is None:
         text = (
@@ -104,7 +100,7 @@ async def list_subscriptions(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return
 
     if not subs:
-        text = "هنوز هیچ سرویسی نداری."
+        text = "فعلاً سرویس فعالی نداری."
         keyboard = main_menu_keyboard()
         if update.callback_query:
             await update.callback_query.edit_message_text(
@@ -116,14 +112,13 @@ async def list_subscriptions(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     lines = []
     for subscription in subs:
-        status_fa = STATUS_LABELS_FA.get(subscription.status, subscription.status)
         rows = []
         if subscription.xui_client_email:
             rows.append(rtl_line(f"🆔{RLM}  {client_name(subscription.xui_client_email)}"))
         # RLM after the emoji too: "ℹ️" is itself a left-to-right
         # character and would pull a leading "۲۰" in the name over to it.
         rows.append(rtl_line(f"ℹ️{RLM} {service_name(subscription)}"))
-        rows.append(rtl_line(status_fa.replace(" ", "  ", 1)))
+        rows.append(rtl_line("✅ فعال"))
         if subscription.status == "active":
             volume_text = (
                 "حجم نامحدود"
