@@ -52,14 +52,6 @@ def main_reply_keyboard():
     )
 
 
-def v2box_subscription_button(link, label="افزودن به V2Box از صفحهٔ اشتراک"):
-    # Telegram URL buttons accept web URLs. The subscription page already
-    # provides the V2Box app link for the customer to tap.
-    if link and link.startswith(("https://", "http://")):
-        return InlineKeyboardButton(label, url=link)
-    return None
-
-
 def subscriptions_keyboard(subscriptions, *, show_refresh=True):
     """Per-service actions; callback payloads stay below Telegram's 64-byte limit."""
     buttons = []
@@ -72,13 +64,6 @@ def subscriptions_keyboard(subscriptions, *, show_refresh=True):
                     callback_data=f"sub:renew:{subscription.id}",
                 )
             ])
-        if subscription.status == "active":
-            add_button = v2box_subscription_button(
-                subscription.subscription_link,
-                rtl_line(f"V2Box · {service_label(subscription)}"),
-            )
-            if add_button is not None:
-                buttons.append([add_button])
     if show_refresh:
         buttons.append([InlineKeyboardButton("🔄 بروزرسانی مصرف", callback_data="sub:refresh")])
     buttons.append([InlineKeyboardButton("⬅️ برگشت", callback_data="menu:main")])
