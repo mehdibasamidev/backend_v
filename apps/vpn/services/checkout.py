@@ -66,8 +66,7 @@ def create_paid_order(
     using_reward = reward_kind != RewardKind.DISABLED
     if using_reward:
         if (
-            source != PaymentProofSourceChoices.APP
-            or reward_kind not in (RewardKind.WALLET, RewardKind.DISCOUNT)
+            reward_kind not in (RewardKind.WALLET, RewardKind.DISCOUNT)
             or None in (expected_price, expected_amount, request_id)
         ):
             raise BadRequestException("Get a current checkout quote before using a reward.")
@@ -100,7 +99,7 @@ def create_paid_order(
     ):
         raise BadRequestException("Your checkout total changed. Refresh checkout before paying.")
 
-    if source == PaymentProofSourceChoices.APP and (not using_reward or amount > ZERO):
+    if not using_reward or amount > ZERO:
         if not receipt_image and not receipt_text.strip():
             raise BadRequestException("Provide a receipt image or a transaction reference.")
 
@@ -144,27 +143,45 @@ def create_renewal_order(
     receipt_image=None,
     receipt_text="",
     source=PaymentProofSourceChoices.APP,
+    use_wallet=False,
+    expected_price=None,
+    expected_amount=None,
+    request_id=None,
 ):
-    """
-    Records a renewal receipt for the bot and the REST API alike - the
-    customer never picks days or GB; renewal_quote decides both and the
-    price. Approval resets the service (see review.approve_payment_proof).
-    """
+    """Record a renewal and reserve wallet credit in the same transaction."""
     ensure_renewal_client(user=user, subscription_id=subscription_id)
     with transaction.atomic():
+        if use_wallet:
+            if None in (expected_price, expected_amount, request_id):
+                raise BadRequestException("Get a current renewal quote before using credit.")
+            if not any(account.is_active for account in lock_reward_users(user.pk)):
+                raise BadRequestException("Sign in again before using credit.")
+            existing = CheckoutRewardUse.objects.select_related("proof__subscription").filter(
+                user=user, request_id=request_id,
+            ).first()
+            if existing:
+                if existing.proof.kind != PaymentProofKindChoices.RENEWAL or str(existing.proof.subscription_id) != str(subscription_id):
+                    raise BadRequestException("This payment request is already in use.")
+                return existing.proof.subscription, existing.proof
         subscription, extra_days, extra_gb, price = default_renewal_quote(
             user=user, subscription_id=subscription_id, lock=True,
         )
+        credit = quote_checkout_rewards(user, price)[0] if use_wallet else ZERO
+        amount = price - credit
+        if use_wallet and (not credit or expected_price != price or expected_amount != amount):
+            raise BadRequestException("The renewal amount changed. Refresh the quote before paying.")
+        if (not use_wallet or amount > ZERO) and not receipt_image and not receipt_text.strip():
+            raise BadRequestException("Provide a receipt image or a transaction reference.")
+
         proof = PaymentProof.objects.create(
-            subscription=subscription,
-            kind=PaymentProofKindChoices.RENEWAL,
-            amount=price,
-            extra_days=extra_days,
-            extra_gb=extra_gb,
-            receipt_image=receipt_image,
-            receipt_text=receipt_text,
-            source=source,
+            subscription=subscription, kind=PaymentProofKindChoices.RENEWAL,
+            amount=amount, extra_days=extra_days, extra_gb=extra_gb,
+            receipt_image=receipt_image, receipt_text=receipt_text, source=source,
         )
+        if use_wallet:
+            CheckoutRewardUse.objects.create(
+                proof=proof, user=user, request_id=request_id, wallet_amount=credit,
+            )
         return subscription, proof
 
 

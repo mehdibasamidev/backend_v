@@ -156,12 +156,10 @@ class RenewalSerializer(serializers.Serializer):
     receipt_image = serializers.FileField(required=False)
     receipt_text = serializers.CharField(required=False, allow_blank=True)
 
-    def validate(self, attrs):
-        if not attrs.get("receipt_image") and not attrs.get("receipt_text"):
-            raise serializers.ValidationError(
-                "Provide at least a receipt image or a text reference (e.g. transaction id)."
-            )
-        return attrs
+    use_wallet = serializers.BooleanField(default=False)
+    expected_price = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, min_value=0)
+    expected_amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, min_value=0)
+    request_id = serializers.UUIDField(required=False)
 
 
 class RenewSubscriptionView(APIView):
@@ -178,12 +176,16 @@ class RenewSubscriptionView(APIView):
     def get(self, request, subscription_id):
         try:
             ensure_renewal_client(user=request.user, subscription_id=subscription_id)
-            default_renewal_quote(user=request.user, subscription_id=subscription_id)
+            _, _, _, price = default_renewal_quote(user=request.user, subscription_id=subscription_id)
         except RenewalUnavailable as exc:
             return BadRequestResponse(message=exc.message, code=exc.reason)
         except AppException as exc:
             return BadRequestResponse(message=exc.message)
-        return SuccessResponse()
+        return SuccessResponse(data={
+            "price": str(price),
+            "wallet_amount": str(quote_checkout_rewards(request.user, price)[0]),
+            "request_id": str(uuid.uuid4()),
+        })
 
     @swagger_auto_schema(request_body=RenewalSerializer)
     def post(self, request, subscription_id):
@@ -199,6 +201,10 @@ class RenewSubscriptionView(APIView):
                 receipt_image=data.get("receipt_image"),
                 receipt_text=data.get("receipt_text", ""),
                 source=PaymentProofSourceChoices.APP,
+                use_wallet=data["use_wallet"],
+                expected_price=data.get("expected_price"),
+                expected_amount=data.get("expected_amount"),
+                request_id=data.get("request_id"),
             )
         except RenewalUnavailable as exc:
             return BadRequestResponse(message=exc.message, code=exc.reason)

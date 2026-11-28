@@ -36,7 +36,7 @@ async def show_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE):
             lines.append(f"بیشترین تخفیف: {fa_decimal_amount(discounts[0])}٪")
         else:
             lines.append("فعلاً تخفیف قابل استفاده نداری.")
-        lines.append("\nمی‌تونی اعتبار یا تخفیفت رو موقع خرید سرویس جدید در اپ استفاده کنی.")
+        lines.append("\nمی‌تونی اعتبارت رو موقع خرید یا تمدید سرویس استفاده کنی. تخفیف درصدی در خرید جدید اپ قابل استفاده‌ست.")
         text = "\n".join(lines)
         keyboard = InlineKeyboardMarkup([
             [InlineKeyboardButton("⬅️ برگشت", callback_data="menu:main")],

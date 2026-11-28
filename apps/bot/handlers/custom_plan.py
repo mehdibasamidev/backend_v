@@ -1,3 +1,4 @@
+from apps.bot.handlers.payment import show_payment_offer
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from telegram import Update
@@ -84,4 +85,4 @@ async def confirm(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"به نام: {settings.PAYMENT_CARD_HOLDER}\n\n"
         f"بعد از پرداخت، عکس فیش (یا کد پیگیری) رو همین‌جا بفرست تا سفارشت ثبت بشه."
     )
-    await query.edit_message_text(text)
+    await show_payment_offer(update, context, price, text)

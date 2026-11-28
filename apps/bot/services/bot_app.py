@@ -119,6 +119,9 @@ def build_application(*, for_polling: bool = False) -> Application:
     # Commands
     # ------------------------------------------------------------------
 
+    application.add_handler(CallbackQueryHandler(
+        payment.wallet_payment_callback, pattern=r"^pay:(wallet|confirm):[0-9a-f]{32}$",
+    ))
     application.add_handler(
         CommandHandler(
             "start",

@@ -1,3 +1,4 @@
+from apps.bot.handlers.payment import show_payment_offer
 from asgiref.sync import sync_to_async
 from django.conf import settings
 from django.db.models import Exists, OuterRef
@@ -219,7 +220,8 @@ async def start_renewal(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"\nدوره جدید ({amounts}) خودکار از لحظه‌ای شروع میشه که حجم یا روز فعلی"
             " (هر کدوم زودتر) تموم بشه."
         )
-    await query.edit_message_text(
+    await show_payment_offer(
+        update, context, price,
         "🔁 تمدید سرویس\n\n"
         f"سرویس: {label}\n"
         f"تمدید: {amounts}\n"
