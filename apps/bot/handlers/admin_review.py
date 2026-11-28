@@ -6,6 +6,7 @@ from telegram.ext import ContextTypes
 
 from apps.bot.services.formatting import rtl_line, service_label, duration_label
 from apps.bot.services.admin_access import check_can_review
+from apps.bot.services.keyboards import v2box_subscription_button
 from apps.vpn.models import PaymentProof
 from apps.vpn.models import PaymentProofKindChoices
 from apps.vpn.services.review import approve_payment_proof, reject_payment_proof
@@ -148,12 +149,19 @@ async def review(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"\n\n🔗 لینک اشتراک شما\n{link}\n\n"
                     "راهنما: لینک را کپی کن و در برنامهٔ اتصال، گزینهٔ افزودن اشتراک از لینک را بزن."
                 )
+                buttons = []
+                add_button = v2box_subscription_button(link)
+                if add_button is not None:
+                    buttons.append([add_button])
+                    buyer_text += "\nاگر V2Box داری، صفحهٔ اشتراک را باز کن و کنار V2Box «افزودن» را بزن."
                 if len(link.encode("utf-16-le")) // 2 <= 256:
-                    buyer_keyboard = InlineKeyboardMarkup([[
+                    buttons.append([
                         InlineKeyboardButton("📋 کپی لینک اشتراک", copy_text=CopyTextButton(link)),
-                    ]])
+                    ])
                 else:
                     buyer_text += "\nبرای کپی، روی لینک نگه‌دار."
+                if buttons:
+                    buyer_keyboard = InlineKeyboardMarkup(buttons)
     else:
         result_text = "❌ رد شد."
         buyer_text = (
