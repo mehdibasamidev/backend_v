@@ -188,7 +188,9 @@ def _payment_display(quote, heading=""):
 
     card = str(settings.PAYMENT_CARD_NUMBER or "")
     card_digits = "".join(char for char in card if char.isdecimal())
-    amount = f"{quote['due']:.2f}".rstrip("0").rstrip(".")
+    amount_rials = f"{quote['due'] * 10:f}"
+    if "." in amount_rials:
+        amount_rials = amount_rials.rstrip("0").rstrip(".")
     text += (
         f"\n\nشماره کارت: {card}\n"
         f"به نام: {settings.PAYMENT_CARD_HOLDER}\n"
@@ -197,7 +199,7 @@ def _payment_display(quote, heading=""):
     buttons = []
     if card_digits:
         buttons.append(InlineKeyboardButton("کپی شماره کارت", copy_text=CopyTextButton(card_digits)))
-    buttons.append(InlineKeyboardButton("کپی مبلغ به تومان", copy_text=CopyTextButton(amount)))
+    buttons.append(InlineKeyboardButton("کپی مبلغ به ریال", copy_text=CopyTextButton(amount_rials)))
     return text, InlineKeyboardMarkup([buttons])
 
 
