@@ -1,5 +1,8 @@
+from decimal import Decimal
+
 from django.contrib.auth import get_user_model
-from django.db.models import Exists, OuterRef, Prefetch, Q
+from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Sum
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from rest_framework import serializers
 from rest_framework.pagination import PageNumberPagination
@@ -44,11 +47,34 @@ def services(user):
     } for sub in user.vpn_subscriptions.all()]
 
 
+PAID_PROOFS = Q(
+    vpn_subscriptions__payment_proofs__is_approved=True,
+    vpn_subscriptions__payment_proofs__amount__gt=0,
+)
+USER_SORTS = ("total_paid", "payment_count")
+
+
 class AdminUserListView(APIView):
     permission_classes = [IsAdminUser]
 
     def get(self, request):
-        users = get_user_model().objects.select_related("telegram_profile").order_by("-date_joined", "pk")
+        users = get_user_model().objects.select_related("telegram_profile").annotate(
+            total_paid=Coalesce(
+                Sum("vpn_subscriptions__payment_proofs__amount", filter=PAID_PROOFS),
+                Decimal("0.00"),
+            ),
+            payment_count=Count(
+                "vpn_subscriptions__payment_proofs", filter=PAID_PROOFS, distinct=True,
+            ),
+        )
+        sort = request.query_params.get("sort", "").strip()
+        order = request.query_params.get("order", "desc").strip()
+        if sort in USER_SORTS:
+            users = users.order_by(
+                ("" if order == "asc" else "-") + sort, "-date_joined", "pk",
+            )
+        else:
+            users = users.order_by("-date_joined", "pk")
         term = request.query_params.get("search", "").strip()[:150].lstrip("@")
         if term:
             match = (
@@ -64,8 +90,14 @@ class AdminUserListView(APIView):
         paginator = PageNumberPagination()
         paginator.page_size = 30
         page = paginator.paginate_queryset(users, request)
+        items = []
+        for user in page:
+            row = identity(user)
+            row["total_paid"] = str(user.total_paid)
+            row["payment_count"] = user.payment_count
+            items.append(row)
         return SuccessResponse(data={
-            "items": [identity(user) for user in page],
+            "items": items,
             "has_next": paginator.page.has_next(),
         })
 
