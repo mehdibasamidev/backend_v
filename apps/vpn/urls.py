@@ -5,6 +5,12 @@ from apps.vpn.views.plans import VpnPlanListView, CustomPlanOptionsView, CustomP
 from apps.vpn.views.checkout import CheckoutQuoteView, CheckoutView, RenewSubscriptionView
 from apps.vpn.views.dashboard import UserVpnSubscriptionListView, HideSubscriptionView
 from apps.vpn.views.admin_actions import ReviewPaymentProofView
+from apps.vpn.views.admin_user_actions import (
+    AdminUserActiveView,
+    AdminUserMessageView,
+    AdminUserNoteView,
+    AdminUserWalletView,
+)
 from apps.vpn.views.admin_inbounds import (
     AdminInboundListView,
     AdminInboundSyncView,
@@ -76,6 +82,28 @@ urlpatterns = [
     path("vpn/admin/telegram-broadcasts/", AdminTelegramBroadcastView.as_view(), name="vpn-admin-telegram-broadcasts"),
     path("vpn/admin/revenue/", AdminRevenueView.as_view(), name="vpn-admin-revenue"),
     path("vpn/admin/users/", AdminUserListView.as_view(), name="vpn-admin-users"),
+    # Action routes before the plain detail route so they can never be read
+    # as a user id.
+    path(
+        "vpn/admin/users/<uuid:user_id>/wallet/",
+        AdminUserWalletView.as_view(),
+        name="vpn-admin-user-wallet",
+    ),
+    path(
+        "vpn/admin/users/<uuid:user_id>/message/",
+        AdminUserMessageView.as_view(),
+        name="vpn-admin-user-message",
+    ),
+    path(
+        "vpn/admin/users/<uuid:user_id>/status/",
+        AdminUserActiveView.as_view(),
+        name="vpn-admin-user-status",
+    ),
+    path(
+        "vpn/admin/users/<uuid:user_id>/note/",
+        AdminUserNoteView.as_view(),
+        name="vpn-admin-user-note",
+    ),
     path("vpn/admin/users/<uuid:user_id>/", AdminUserDetailView.as_view(), name="vpn-admin-user"),
     path("vpn/admin/inbounds/sync/", AdminInboundSyncView.as_view(), name="vpn-admin-inbound-sync"),
     path("vpn/admin/inbounds/", AdminInboundListView.as_view(), name="vpn-admin-inbound-list"),

@@ -1,10 +1,18 @@
 from decimal import Decimal, ROUND_DOWN
 
 from django.contrib.auth import get_user_model
+from django.db import transaction
 from django.db.models import Q, Sum
 from django.utils import timezone
 
-from apps.referral.models import CheckoutRewardUse, Referral, ReferralReward, ReferralSettings, RewardKind
+from apps.referral.models import (
+    CheckoutRewardUse,
+    Referral,
+    ReferralReward,
+    ReferralSettings,
+    RewardKind,
+    WalletAdjustment,
+)
 from apps.vpn.models import PaymentProof, PaymentProofKindChoices
 from config.utils.exceptions import BadRequestException
 
@@ -92,10 +100,38 @@ def wallet_balance(user):
     credits = ReferralReward.objects.filter(user=user, kind=RewardKind.WALLET).aggregate(
         total=Sum("value", default=ZERO),
     )["total"]
+    # Manual credits and debits by staff. Subtracted from credits rather than
+    # merged into them so a correction never reads as a referral reward.
+    adjustments = WalletAdjustment.objects.filter(user=user).aggregate(
+        total=Sum("amount", default=ZERO),
+    )["total"]
     reserved_or_spent = CheckoutRewardUse.objects.filter(user=user, released_at__isnull=True).aggregate(
         total=Sum("wallet_amount", default=ZERO),
     )["total"]
-    return credits - reserved_or_spent
+    return credits + adjustments - reserved_or_spent
+
+
+def adjust_wallet(user, amount, note, admin):
+    """
+    Apply one manual wallet change from the admin panel.
+
+    Debits may not take the balance below zero, so a correction can never
+    leave the customer owing money they did not agree to. Locked so two
+    admins (or a checkout) cannot both spend the same balance.
+    """
+    if not isinstance(amount, Decimal):
+        amount = Decimal(str(amount))
+    if amount == ZERO:
+        raise BadRequestException("Enter a non-zero amount.")
+    with transaction.atomic():
+        lock_reward_users(user.pk)
+        if amount < ZERO and wallet_balance(user) + amount < ZERO:
+            raise BadRequestException(
+                "The debit is larger than the current wallet balance."
+            )
+        return WalletAdjustment.objects.create(
+            user=user, amount=amount, note=note, created_by=admin,
+        )
 
 
 def available_discounts(user):
@@ -110,14 +146,28 @@ def wallet_summary(user):
     pending = CheckoutRewardUse.objects.filter(
         user=user, released_at__isnull=True, proof__is_approved__isnull=True,
     ).aggregate(total=Sum("wallet_amount", default=ZERO))["total"]
+    recent = [
+        {
+            "kind": reward.kind, "value": str(reward.value), "note": "",
+            "created_at": reward.created_at,
+        }
+        for reward in ReferralReward.objects.filter(user=user)[:20]
+    ]
+    # Manual corrections belong in the same history: a balance that moved
+    # with no visible row reads as a bug to the customer.
+    recent += [
+        {
+            "kind": "adjustment", "value": str(item.amount), "note": item.note,
+            "created_at": item.created_at,
+        }
+        for item in WalletAdjustment.objects.filter(user=user)[:20]
+    ]
+    recent.sort(key=lambda row: row["created_at"], reverse=True)
     return {
         "balance": str(wallet_balance(user)),
         "reserved": str(pending),
         "available_discounts": [str(percent) for percent in discounts],
-        "recent_rewards": [
-            {"kind": reward.kind, "value": str(reward.value), "created_at": reward.created_at}
-            for reward in ReferralReward.objects.filter(user=user)[:20]
-        ],
+        "recent_rewards": recent[:20],
     }
 
 

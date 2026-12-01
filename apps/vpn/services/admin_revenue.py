@@ -43,6 +43,70 @@ def _boundaries(today, period):
     return [date(year, 1, 1) for year in range(today.year - 4, today.year + 2)]
 
 
+def _current_window(period):
+    boundaries = _boundaries(timezone.localdate(timezone=TEHRAN), period)
+    instants = [datetime.combine(day, time.min, tzinfo=TEHRAN) for day in boundaries]
+    return instants[-2], instants[-1]
+
+
+def revenue_breakdown(period):
+    """
+    Where the current period's money came from: purchases vs renewals, the
+    plans that sold, and the customers who paid the most.
+
+    The "current period" is the newest bucket revenue_report() returns, so
+    the page's headline number and this breakdown always describe the same
+    window.
+    """
+    start, end = _current_window(period)
+    receipts = paid_receipts().filter(paid_at__gte=start, paid_at__lt=end)
+
+    by_kind = receipts.values("kind").annotate(
+        amount=Sum("amount"), count=Count("pk"),
+    ).order_by("-amount")
+    plans = receipts.values(
+        "subscription__plan_id", "subscription__plan__name", "subscription__source",
+    ).annotate(amount=Sum("amount"), count=Count("pk")).order_by("-amount")[:8]
+    payers = receipts.values(
+        "subscription__user_id", "subscription__user__full_name",
+        "subscription__user__username", "subscription__user__email",
+        "subscription__user__phone_number",
+    ).annotate(amount=Sum("amount"), count=Count("pk")).order_by("-amount", "-count")[:10]
+
+    return {
+        "kind": [
+            {"kind": row["kind"], "amount": str(row["amount"]), "count": row["count"]}
+            for row in by_kind
+        ],
+        "plans": [
+            {
+                "plan_id": str(row["subscription__plan_id"])
+                if row["subscription__plan_id"] else None,
+                "name": row["subscription__plan__name"] or "",
+                "source": row["subscription__source"],
+                "amount": str(row["amount"]),
+                "count": row["count"],
+            }
+            for row in plans
+        ],
+        "payers": [
+            {
+                "id": str(row["subscription__user_id"]),
+                "name": (
+                    row["subscription__user__full_name"]
+                    or row["subscription__user__username"]
+                    or row["subscription__user__email"]
+                    or row["subscription__user__phone_number"]
+                    or ""
+                ),
+                "amount": str(row["amount"]),
+                "count": row["count"],
+            }
+            for row in payers
+        ],
+    }
+
+
 def revenue_report(period):
     boundaries = _boundaries(timezone.localdate(timezone=TEHRAN), period)
     instants = [datetime.combine(day, time.min, tzinfo=TEHRAN) for day in boundaries]

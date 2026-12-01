@@ -228,6 +228,46 @@ class ReferralReward(models.Model):
         ]
 
 
+class WalletAdjustment(models.Model):
+    """
+    A manual credit or debit an admin applied to one wallet.
+
+    Kept apart from ReferralReward, which is one-to-one with a referral and
+    a purchase - an admin fixing a balance or paying back a customer has
+    neither.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.PROTECT,
+        related_name="wallet_adjustments",
+    )
+    amount = models.DecimalField(
+        max_digits=12, decimal_places=2,
+        help_text="Toman. A negative amount debits the wallet.",
+    )
+    note = models.CharField(max_length=200, blank=True)
+    created_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="wallet_adjustments_made",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        constraints = [
+            models.CheckConstraint(
+                check=~Q(amount=0), name="referral_wallet_adjustment_not_zero",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.amount} for {self.user_id}"
+
+
 class CheckoutRewardUse(models.Model):
     """A reservation that becomes a spend on approval. Rejection releases it."""
 

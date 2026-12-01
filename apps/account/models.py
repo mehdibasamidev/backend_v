@@ -1,6 +1,7 @@
 import uuid
 from datetime import timedelta
 
+from django.conf import settings
 from django.contrib.auth.hashers import check_password, make_password
 from django.contrib.auth.models import AbstractUser
 from django.db import models
@@ -44,6 +45,9 @@ class User(AbstractUser):
     biography = models.TextField(blank=True)
     google_id = models.CharField(max_length=255, null=True, blank=True, unique=True)
 
+    # Staff-only memo shown in the admin panel, never to the customer.
+    admin_note = models.TextField(blank=True)
+
     USERNAME_FIELD = "identifier"
     REQUIRED_FIELDS = []
 
@@ -82,6 +86,47 @@ class User(AbstractUser):
             avg = data.aggregate(rate=Avg("rating"))["rate"]
             return round(avg, 2) if avg else 0.0
         return 0.0
+
+
+class AdminActionKind(models.TextChoices):
+    WALLET_ADJUST = "wallet_adjust", "Wallet balance adjusted"
+    TELEGRAM_MESSAGE = "telegram_message", "Telegram message sent"
+    BLOCKED = "blocked", "Account blocked"
+    UNBLOCKED = "unblocked", "Account unblocked"
+    NOTE = "note", "Internal note changed"
+
+
+class AdminAuditLog(models.Model):
+    """
+    One staff action on a customer account.
+
+    Written from the admin panel so a second admin can see who blocked an
+    account, moved money in a wallet or messaged a customer, and why.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+
+    # SET_NULL: removing a staff account must not erase the history.
+    admin = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.SET_NULL,
+        null=True,
+        related_name="admin_audit_actions",
+    )
+    target_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        on_delete=models.CASCADE,
+        related_name="admin_audit_log",
+    )
+    action = models.CharField(max_length=30, choices=AdminActionKind.choices)
+    detail = models.TextField(blank=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["-created_at"]
+        indexes = [models.Index(fields=["target_user", "-created_at"])]
+
+    def __str__(self):
+        return f"{self.action} on {self.target_user_id}"
 
 
 class AuthSettings(models.Model):

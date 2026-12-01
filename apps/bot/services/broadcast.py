@@ -35,6 +35,30 @@ def queue_broadcast(*, request_id, message, admin):
 
 
 @transaction.atomic
+def queue_direct_message(*, request_id, message, user, admin):
+    """
+    Queue a one-off message to a single customer's Telegram chat.
+
+    Reuses the broadcast outbox: the web container still never talks to
+    Telegram, and the bot worker drains it with every other delivery.
+    """
+    profile = getattr(user, "telegram_profile", None)
+    if profile is None:
+        raise BadRequestException("This user has no Telegram account to message.")
+    broadcast, created = TelegramBroadcast.objects.get_or_create(
+        pk=request_id, defaults={"message": message, "created_by": admin},
+    )
+    if not created:
+        if broadcast.created_by_id != admin.pk or broadcast.message != message:
+            raise BadRequestException("This message request ID is already in use.")
+        return broadcast, 0
+    TelegramBroadcastDelivery.objects.create(
+        broadcast=broadcast, chat_id=profile.telegram_user_id,
+    )
+    return broadcast, 1
+
+
+@transaction.atomic
 def _claim():
     now = timezone.now()
     delivery = TelegramBroadcastDelivery.objects.select_for_update(skip_locked=True).filter(

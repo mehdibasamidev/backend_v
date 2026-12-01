@@ -1,19 +1,27 @@
+from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Sum
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
+from django.utils import timezone
 from rest_framework import serializers
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAdminUser
 from rest_framework.views import APIView
 
+from apps.account.models import AdminAuditLog
 from apps.bot.services.broadcast import queue_broadcast
 from apps.referral.models import Referral
 from apps.referral.services.rewards import wallet_balance
 from apps.vpn.models import PaymentProof, SubscriptionStatusChoices, UserVpnSubscription
-from apps.vpn.services.admin_revenue import PERIODS, revenue_report, user_payments
+from apps.vpn.services.admin_revenue import (
+    PERIODS,
+    revenue_breakdown,
+    revenue_report,
+    user_payments,
+)
 from config.utils.response import BadRequestResponse, SuccessResponse
 
 
@@ -52,12 +60,26 @@ PAID_PROOFS = Q(
     vpn_subscriptions__payment_proofs__amount__gt=0,
 )
 USER_SORTS = ("total_paid", "payment_count")
+# Retention filters: who still has a running service, who is about to run
+# out, who never paid. `active_service` is the same definition the customer
+# sees - an approved subscription the panel is not missing.
+USER_FILTERS = (
+    "active_service", "expiring", "no_service", "paid", "unpaid", "blocked",
+)
+EXPIRING_DAYS = 3
 
 
 class AdminUserListView(APIView):
     permission_classes = [IsAdminUser]
 
     def get(self, request):
+        now = timezone.now()
+        active_service = UserVpnSubscription.objects.filter(
+            user=OuterRef("pk"),
+            status=SubscriptionStatusChoices.ACTIVE,
+            expires_at__gt=now,
+            panel_client_missing_at__isnull=True,
+        )
         users = get_user_model().objects.select_related("telegram_profile").annotate(
             total_paid=Coalesce(
                 Sum("vpn_subscriptions__payment_proofs__amount", filter=PAID_PROOFS),
@@ -65,6 +87,12 @@ class AdminUserListView(APIView):
             ),
             payment_count=Count(
                 "vpn_subscriptions__payment_proofs", filter=PAID_PROOFS, distinct=True,
+            ),
+            has_active_service=Exists(active_service),
+            expires_soon=Exists(
+                active_service.filter(
+                    expires_at__lte=now + timedelta(days=EXPIRING_DAYS),
+                )
             ),
         )
         sort = request.query_params.get("sort", "").strip()
@@ -87,6 +115,18 @@ class AdminUserListView(APIView):
                 match |= Q(telegram_profile__telegram_user_id=int(term))
             users = users.filter(match)
 
+        user_filter = request.query_params.get("filter", "").strip()
+        conditions = {
+            "active_service": Q(has_active_service=True),
+            "expiring": Q(expires_soon=True),
+            "no_service": Q(has_active_service=False),
+            "paid": Q(payment_count__gt=0),
+            "unpaid": Q(payment_count=0),
+            "blocked": Q(is_active=False),
+        }
+        if user_filter in USER_FILTERS:
+            users = users.filter(conditions[user_filter])
+
         paginator = PageNumberPagination()
         paginator.page_size = 30
         page = paginator.paginate_queryset(users, request)
@@ -95,6 +135,8 @@ class AdminUserListView(APIView):
             row = identity(user)
             row["total_paid"] = str(user.total_paid)
             row["payment_count"] = user.payment_count
+            row["has_active_service"] = user.has_active_service
+            row["expires_soon"] = user.expires_soon
             items.append(row)
         return SuccessResponse(data={
             "items": items,
@@ -138,10 +180,24 @@ class AdminUserDetailView(APIView):
                 "services": referred_services,
             })
 
+        actions = [
+            {
+                "action": log.action,
+                "detail": log.detail,
+                "at": log.created_at,
+                "admin": str(log.admin) if log.admin_id else None,
+            }
+            for log in AdminAuditLog.objects.select_related("admin")
+            .filter(target_user=user)[:20]
+        ]
+
         source = getattr(user, "referral_source", None)
         return SuccessResponse(data={
             **identity(user),
             "bio": user.biography,
+            "admin_note": user.admin_note,
+            "admin_actions": actions,
+            "telegram_linked": bool(getattr(user, "telegram_profile", None)),
             "active": user.is_active,
             "staff": user.is_staff,
             "email_verified": user.is_email_verified,
@@ -180,4 +236,7 @@ class AdminRevenueView(APIView):
         period = request.query_params.get("period", "day")
         if period not in PERIODS:
             return BadRequestResponse(message="Choose day, week, month or year.")
-        return SuccessResponse(data={"items": revenue_report(period)})
+        return SuccessResponse(data={
+            "items": revenue_report(period),
+            "breakdown": revenue_breakdown(period),
+        })
