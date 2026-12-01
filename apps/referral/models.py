@@ -258,8 +258,9 @@ class WalletAdjustment(models.Model):
         default=WalletAdjustmentSource.MANUAL,
         help_text="Gifts are counted per period and shown separately to the customer.",
     )
-    # Jalali month of the gift, e.g. 1405-09. Blank for manual corrections.
-    gift_cycle = models.CharField(max_length=7, blank=True)
+    # Gift period: a Jalali month (1405-09) or a range (1405-04..1405-09).
+    # Blank for manual corrections.
+    gift_cycle = models.CharField(max_length=16, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,

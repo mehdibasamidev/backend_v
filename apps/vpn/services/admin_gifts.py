@@ -19,7 +19,7 @@ from apps.account.services.audit import record
 from apps.bot.services.broadcast import queue_direct_message
 from apps.referral.models import WalletAdjustment, WalletAdjustmentSource
 from apps.referral.services.rewards import adjust_wallet, lock_reward_users
-from apps.vpn.services.gift_cycles import fa_digits, parse_cycle
+from apps.vpn.services.gift_cycles import fa_digits, parse_period
 from config.utils.exceptions import BadRequestException
 
 ORDINALS = {
@@ -68,7 +68,7 @@ def _gift_once(user, amount, window, admin, note):
         return adjustment, count
 
 
-def send_gifts(*, users, amount, cycle, admin, note=""):
+def send_gifts(*, users, amount, admin, cycle=None, months=None, note=""):
     """
     Gift every user in the list, skipping blocked accounts and anyone who
     already received this period's gift, and queue their congratulations.
@@ -80,7 +80,9 @@ def send_gifts(*, users, amount, cycle, admin, note=""):
         amount = Decimal(str(amount))
     if amount <= 0:
         raise BadRequestException("The gift amount must be positive.")
-    window = parse_cycle(cycle)
+    # The period is the gift campaign key: one gift per customer per
+    # period, so the same names cannot collect again in the next run.
+    window = parse_period(cycle=cycle, months=months)
     note = (note or "").strip() or f"هدیهٔ {window['label']}"
     gifted, skipped = [], []
     total = Decimal("0.00")

@@ -48,7 +48,8 @@ class GiftRequestSerializer(serializers.Serializer):
     amount = serializers.DecimalField(
         max_digits=12, decimal_places=2, min_value=Decimal("0.01"),
     )
-    cycle = serializers.CharField(max_length=7, required=False, allow_blank=True)
+    cycle = serializers.CharField(max_length=16, required=False, allow_blank=True)
+    months = serializers.IntegerField(required=False, min_value=1, max_value=36)
     note = serializers.CharField(max_length=200, required=False, allow_blank=True)
 
 
@@ -110,6 +111,7 @@ class AdminUserGiftView(APIView):
                 users=[users[user_id] for user_id in wanted],
                 amount=data["amount"],
                 cycle=data.get("cycle", ""),
+                months=data.get("months"),
                 admin=request.user,
                 note=data.get("note", ""),
             )

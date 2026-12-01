@@ -17,7 +17,7 @@ from apps.account.models import AdminAuditLog
 from apps.bot.services.broadcast import queue_broadcast
 from apps.referral.models import Referral, WalletAdjustment, WalletAdjustmentSource
 from apps.referral.services.rewards import wallet_balance
-from apps.vpn.services.gift_cycles import cycle_options, parse_cycle
+from apps.vpn.services.gift_cycles import parse_period, period_options
 from apps.vpn.models import PaymentProof, SubscriptionStatusChoices, UserVpnSubscription
 from apps.vpn.services.admin_revenue import (
     PERIODS,
@@ -63,7 +63,7 @@ PAID_PROOFS = Q(
     vpn_subscriptions__payment_proofs__is_approved=True,
     vpn_subscriptions__payment_proofs__amount__gt=0,
 )
-USER_SORTS = ("total_paid", "payment_count", "cycle_paid")
+USER_SORTS = ("total_paid", "payment_count", "cycle_paid", "cycle_count")
 # Retention filters: who still has a running service, who is about to run
 # out, who never paid. `active_service` is the same definition the customer
 # sees - an approved subscription the panel is not missing.
@@ -80,10 +80,19 @@ class AdminUserListView(APIView):
     def get(self, request):
         now = timezone.now()
         try:
-            window = parse_cycle(request.query_params.get("cycle"))
+            window = parse_period(
+                cycle=request.query_params.get("cycle"),
+                months=request.query_params.get("months"),
+            )
         except AppException as error:
             return BadRequestResponse(message=error.message)
-        # Money counts only when it landed inside the selected Jalali month.
+        try:
+            min_payments = int(request.query_params.get("min_payments") or 0)
+        except (TypeError, ValueError):
+            return BadRequestResponse(message="Minimum payments must be a number.")
+        if not 0 <= min_payments <= 1000:
+            return BadRequestResponse(message="Minimum payments must be between 0 and 1000.")
+        # Money counts only when it landed inside the selected period.
         paid_in_cycle = PAID_PROOFS & (
             Q(
                 vpn_subscriptions__payment_proofs__reviewed_at__gte=window["start"],
@@ -115,6 +124,10 @@ class AdminUserListView(APIView):
             cycle_paid=Coalesce(
                 Sum("vpn_subscriptions__payment_proofs__amount", filter=paid_in_cycle),
                 Decimal("0.00"),
+            ),
+            cycle_count=Count(
+                "vpn_subscriptions__payment_proofs",
+                filter=paid_in_cycle, distinct=True,
             ),
             # Subqueries, not extra joins: joining gifts here would repeat
             # every payment row and inflate the money totals.
@@ -170,6 +183,10 @@ class AdminUserListView(APIView):
         }
         if user_filter in USER_FILTERS:
             users = users.filter(conditions[user_filter])
+        # "Bought every month" style audiences: 6 payments inside a 6 month
+        # period, not 6 payments over their whole lifetime.
+        if min_payments:
+            users = users.filter(cycle_count__gte=min_payments)
 
         paginator = PageNumberPagination()
         paginator.page_size = 30
@@ -182,6 +199,7 @@ class AdminUserListView(APIView):
             row["has_active_service"] = user.has_active_service
             row["expires_soon"] = user.expires_soon
             row["cycle_paid"] = str(user.cycle_paid)
+            row["cycle_count"] = user.cycle_count
             row["gifted_in_cycle"] = user.gifted_in_cycle
             row["gift_count"] = user.gift_count
             row["last_gift_at"] = user.last_gift_at
@@ -191,7 +209,9 @@ class AdminUserListView(APIView):
             "has_next": paginator.page.has_next(),
             "cycle": window["cycle"],
             "cycle_label": window["label"],
-            "cycles": cycle_options(),
+            "months": window["months"],
+            "min_payments": min_payments,
+            "cycles": period_options(),
         })
 
 

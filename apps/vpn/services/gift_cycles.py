@@ -20,6 +20,10 @@ MONTHS = (
 CYCLE_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 # Two years of choices cover "any month of this year" without a year picker.
 CYCLE_CHOICES = 24
+# Rolling ranges, in months, that the panel can pick instead of one month.
+RANGE_MONTHS = (3, 6, 12)
+# A range gift is keyed as "1405-04..1405-09".
+MAX_CYCLE_LENGTH = 16
 DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 UTC = dt_timezone.utc
 
@@ -96,6 +100,16 @@ def current_cycle(today=None):
     return f"{jy:04d}-{jm:02d}"
 
 
+def current_month_index(today=None):
+    jy, jm, _ = today_jalali(today)
+    return jy * 12 + jm - 1
+
+
+def _start_of(index):
+    jy, jm = index // 12, index % 12 + 1
+    return _month_start(f"{jy:04d}-{jm:02d}")[0]
+
+
 def cycle_label(cycle):
     jy, jm = (int(part) for part in cycle.split("-"))
     return f"{MONTHS[jm - 1]} {fa_digits(jy)}"
@@ -131,6 +145,47 @@ def parse_cycle(value=None, today=None):
         "start": start,
         "end": end,
     }
+
+
+def parse_period(cycle=None, months=None, today=None):
+    """One Jalali month, or a rolling range of the last 3/6/12 months."""
+    if months not in (None, "", 0):
+        try:
+            months = int(months)
+        except (TypeError, ValueError):
+            raise BadRequestException("Choose a period of 3, 6 or 12 months.")
+        if months not in RANGE_MONTHS:
+            raise BadRequestException("Choose a period of 3, 6 or 12 months.")
+        end_index = current_month_index(today)
+        start_index = end_index - months + 1
+        sy, sm = start_index // 12, start_index % 12 + 1
+        ey, em = end_index // 12, end_index % 12 + 1
+        return {
+            "cycle": f"{sy:04d}-{sm:02d}..{ey:04d}-{em:02d}",
+            "label": (
+                f"{fa_digits(months)} ماه اخیر "
+                f"({MONTHS[sm - 1]} تا {MONTHS[em - 1]} {fa_digits(ey)})"
+            ),
+            "start": _start_of(start_index),
+            "end": _start_of(end_index + 1),
+            "months": months,
+        }
+    window = parse_cycle(cycle, today)
+    window["months"] = None
+    return window
+
+
+def period_options(today=None):
+    """Ranges first (the default choice), then the recent single months."""
+    ranges = [
+        {"value": f"months:{months}", "label": None, "months": months}
+        for months in RANGE_MONTHS
+    ]
+    months = [
+        {"value": option["value"], "label": option["label"], "months": None}
+        for option in cycle_options(today=today)
+    ]
+    return ranges + months
 
 
 def cycle_options(count=CYCLE_CHOICES, today=None):
