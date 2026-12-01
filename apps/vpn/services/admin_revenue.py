@@ -22,6 +22,7 @@ def user_payments(user):
     rows = list(paid_receipts().filter(subscription__user=user).order_by("-paid_at", "-pk"))
     return {
         "total": str(sum((row.amount for row in rows), Decimal("0.00"))),
+        "count": len(rows),
         "items": [
             {"id": str(row.id), "amount": str(row.amount), "kind": row.kind,
              "source": row.source, "paid_at": row.paid_at}
