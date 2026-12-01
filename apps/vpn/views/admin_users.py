@@ -2,7 +2,9 @@ from datetime import timedelta
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
-from django.db.models import Count, Exists, OuterRef, Prefetch, Q, Sum
+from django.db.models import (
+    Count, Exists, IntegerField, OuterRef, Prefetch, Q, Subquery, Sum,
+)
 from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -13,8 +15,9 @@ from rest_framework.views import APIView
 
 from apps.account.models import AdminAuditLog
 from apps.bot.services.broadcast import queue_broadcast
-from apps.referral.models import Referral
+from apps.referral.models import Referral, WalletAdjustment, WalletAdjustmentSource
 from apps.referral.services.rewards import wallet_balance
+from apps.vpn.services.gift_cycles import cycle_options, parse_cycle
 from apps.vpn.models import PaymentProof, SubscriptionStatusChoices, UserVpnSubscription
 from apps.vpn.services.admin_revenue import (
     PERIODS,
@@ -22,6 +25,7 @@ from apps.vpn.services.admin_revenue import (
     revenue_report,
     user_payments,
 )
+from config.utils.exceptions import AppException
 from config.utils.response import BadRequestResponse, SuccessResponse
 
 
@@ -59,12 +63,13 @@ PAID_PROOFS = Q(
     vpn_subscriptions__payment_proofs__is_approved=True,
     vpn_subscriptions__payment_proofs__amount__gt=0,
 )
-USER_SORTS = ("total_paid", "payment_count")
+USER_SORTS = ("total_paid", "payment_count", "cycle_paid")
 # Retention filters: who still has a running service, who is about to run
 # out, who never paid. `active_service` is the same definition the customer
 # sees - an approved subscription the panel is not missing.
 USER_FILTERS = (
     "active_service", "expiring", "no_service", "paid", "unpaid", "blocked",
+    "gift_candidate", "gifted_in_cycle",
 )
 EXPIRING_DAYS = 3
 
@@ -74,6 +79,25 @@ class AdminUserListView(APIView):
 
     def get(self, request):
         now = timezone.now()
+        try:
+            window = parse_cycle(request.query_params.get("cycle"))
+        except AppException as error:
+            return BadRequestResponse(message=error.message)
+        # Money counts only when it landed inside the selected Jalali month.
+        paid_in_cycle = PAID_PROOFS & (
+            Q(
+                vpn_subscriptions__payment_proofs__reviewed_at__gte=window["start"],
+                vpn_subscriptions__payment_proofs__reviewed_at__lt=window["end"],
+            )
+            | Q(
+                vpn_subscriptions__payment_proofs__reviewed_at__isnull=True,
+                vpn_subscriptions__payment_proofs__created_at__gte=window["start"],
+                vpn_subscriptions__payment_proofs__created_at__lt=window["end"],
+            )
+        )
+        gifts = WalletAdjustment.objects.filter(
+            user=OuterRef("pk"), source=WalletAdjustmentSource.GIFT,
+        )
         active_service = UserVpnSubscription.objects.filter(
             user=OuterRef("pk"),
             status=SubscriptionStatusChoices.ACTIVE,
@@ -88,6 +112,24 @@ class AdminUserListView(APIView):
             payment_count=Count(
                 "vpn_subscriptions__payment_proofs", filter=PAID_PROOFS, distinct=True,
             ),
+            cycle_paid=Coalesce(
+                Sum("vpn_subscriptions__payment_proofs__amount", filter=paid_in_cycle),
+                Decimal("0.00"),
+            ),
+            # Subqueries, not extra joins: joining gifts here would repeat
+            # every payment row and inflate the money totals.
+            gift_count=Coalesce(
+                Subquery(
+                    gifts.order_by().values("user").annotate(total=Count("pk"))
+                    .values("total"),
+                    output_field=IntegerField(),
+                ),
+                0,
+            ),
+            last_gift_at=Subquery(
+                gifts.order_by("-created_at").values("created_at")[:1],
+            ),
+            gifted_in_cycle=Exists(gifts.filter(gift_cycle=window["cycle"])),
             has_active_service=Exists(active_service),
             expires_soon=Exists(
                 active_service.filter(
@@ -123,6 +165,8 @@ class AdminUserListView(APIView):
             "paid": Q(payment_count__gt=0),
             "unpaid": Q(payment_count=0),
             "blocked": Q(is_active=False),
+            "gift_candidate": Q(cycle_paid__gt=0, gifted_in_cycle=False, is_active=True),
+            "gifted_in_cycle": Q(gifted_in_cycle=True),
         }
         if user_filter in USER_FILTERS:
             users = users.filter(conditions[user_filter])
@@ -137,10 +181,17 @@ class AdminUserListView(APIView):
             row["payment_count"] = user.payment_count
             row["has_active_service"] = user.has_active_service
             row["expires_soon"] = user.expires_soon
+            row["cycle_paid"] = str(user.cycle_paid)
+            row["gifted_in_cycle"] = user.gifted_in_cycle
+            row["gift_count"] = user.gift_count
+            row["last_gift_at"] = user.last_gift_at
             items.append(row)
         return SuccessResponse(data={
             "items": items,
             "has_next": paginator.page.has_next(),
+            "cycle": window["cycle"],
+            "cycle_label": window["label"],
+            "cycles": cycle_options(),
         })
 
 

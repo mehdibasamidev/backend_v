@@ -228,6 +228,11 @@ class ReferralReward(models.Model):
         ]
 
 
+class WalletAdjustmentSource(models.TextChoices):
+    MANUAL = "manual", "Manual correction"
+    GIFT = "gift", "Gift"
+
+
 class WalletAdjustment(models.Model):
     """
     A manual credit or debit an admin applied to one wallet.
@@ -247,6 +252,14 @@ class WalletAdjustment(models.Model):
         help_text="Toman. A negative amount debits the wallet.",
     )
     note = models.CharField(max_length=200, blank=True)
+    source = models.CharField(
+        max_length=10,
+        choices=WalletAdjustmentSource.choices,
+        default=WalletAdjustmentSource.MANUAL,
+        help_text="Gifts are counted per period and shown separately to the customer.",
+    )
+    # Jalali month of the gift, e.g. 1405-09. Blank for manual corrections.
+    gift_cycle = models.CharField(max_length=7, blank=True)
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.SET_NULL,
@@ -261,6 +274,12 @@ class WalletAdjustment(models.Model):
         constraints = [
             models.CheckConstraint(
                 check=~Q(amount=0), name="referral_wallet_adjustment_not_zero",
+            ),
+        ]
+        indexes = [
+            models.Index(
+                fields=["user", "source", "gift_cycle"],
+                name="referral_wallet_gift_idx",
             ),
         ]
 

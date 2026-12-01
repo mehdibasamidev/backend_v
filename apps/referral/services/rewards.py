@@ -111,7 +111,7 @@ def wallet_balance(user):
     return credits + adjustments - reserved_or_spent
 
 
-def adjust_wallet(user, amount, note, admin):
+def adjust_wallet(user, amount, note, admin, *, source="manual", gift_cycle=""):
     """
     Apply one manual wallet change from the admin panel.
 
@@ -131,6 +131,7 @@ def adjust_wallet(user, amount, note, admin):
             )
         return WalletAdjustment.objects.create(
             user=user, amount=amount, note=note, created_by=admin,
+            source=source, gift_cycle=gift_cycle,
         )
 
 
@@ -153,11 +154,12 @@ def wallet_summary(user):
         }
         for reward in ReferralReward.objects.filter(user=user)[:20]
     ]
-    # Manual corrections belong in the same history: a balance that moved
-    # with no visible row reads as a bug to the customer.
+    # Manual corrections and gifts belong in the same history: a balance
+    # that moved with no visible row reads as a bug to the customer.
     recent += [
         {
-            "kind": "adjustment", "value": str(item.amount), "note": item.note,
+            "kind": "gift" if item.source == "gift" else "adjustment",
+            "value": str(item.amount), "note": item.note,
             "created_at": item.created_at,
         }
         for item in WalletAdjustment.objects.filter(user=user)[:20]

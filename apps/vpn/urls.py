@@ -7,6 +7,7 @@ from apps.vpn.views.dashboard import UserVpnSubscriptionListView, HideSubscripti
 from apps.vpn.views.admin_actions import ReviewPaymentProofView
 from apps.vpn.views.admin_user_actions import (
     AdminUserActiveView,
+    AdminUserGiftView,
     AdminUserMessageView,
     AdminUserNoteView,
     AdminUserWalletView,
@@ -82,6 +83,8 @@ urlpatterns = [
     path("vpn/admin/telegram-broadcasts/", AdminTelegramBroadcastView.as_view(), name="vpn-admin-telegram-broadcasts"),
     path("vpn/admin/revenue/", AdminRevenueView.as_view(), name="vpn-admin-revenue"),
     path("vpn/admin/users/", AdminUserListView.as_view(), name="vpn-admin-users"),
+    # Group actions take no user id, so they sit before the detail routes.
+    path("vpn/admin/users/gift/", AdminUserGiftView.as_view(), name="vpn-admin-users-gift"),
     # Action routes before the plain detail route so they can never be read
     # as a user id.
     path(

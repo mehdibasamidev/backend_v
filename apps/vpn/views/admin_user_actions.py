@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.contrib.auth import get_user_model
 from rest_framework import serializers
 from rest_framework.parsers import JSONParser
@@ -6,6 +8,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.views import APIView
 
 from apps.referral.services.rewards import wallet_balance
+from apps.vpn.services.admin_gifts import send_gifts
 from apps.vpn.services.admin_user_actions import (
     adjust_user_wallet,
     message_user,
@@ -38,6 +41,17 @@ class AdminNoteRequestSerializer(serializers.Serializer):
     note = serializers.CharField(max_length=2000, allow_blank=True)
 
 
+class GiftRequestSerializer(serializers.Serializer):
+    user_ids = serializers.ListField(
+        child=serializers.UUIDField(), min_length=1, max_length=200,
+    )
+    amount = serializers.DecimalField(
+        max_digits=12, decimal_places=2, min_value=Decimal("0.01"),
+    )
+    cycle = serializers.CharField(max_length=7, required=False, allow_blank=True)
+    note = serializers.CharField(max_length=200, required=False, allow_blank=True)
+
+
 class AdminUserWalletView(APIView):
     """Manual wallet credit/debit from the customer's admin page."""
     permission_classes = [IsAdminUser]
@@ -67,6 +81,41 @@ class AdminUserWalletView(APIView):
             },
             message="Wallet balance updated",
         )
+
+
+class AdminUserGiftView(APIView):
+    """Gift a wallet credit to a group of customers, one Telegram each."""
+    permission_classes = [IsAdminUser]
+    renderer_classes = [JSONRenderer]
+    parser_classes = [JSONParser]
+
+    def post(self, request):
+        serializer = GiftRequestSerializer(data=request.data)
+        if not serializer.is_valid():
+            return BadRequestResponse(errors=serializer.errors)
+        data = serializer.validated_data
+        wanted = [str(user_id) for user_id in data["user_ids"]]
+        users = {
+            str(user.pk): user
+            for user in get_user_model().objects.filter(pk__in=wanted)
+            .select_related("telegram_profile")
+        }
+        missing = [user_id for user_id in wanted if user_id not in users]
+        if missing:
+            return BadRequestResponse(
+                message="Some selected users no longer exist. Refresh the list.",
+            )
+        try:
+            summary = send_gifts(
+                users=[users[user_id] for user_id in wanted],
+                amount=data["amount"],
+                cycle=data.get("cycle", ""),
+                admin=request.user,
+                note=data.get("note", ""),
+            )
+        except AppException as e:
+            return BadRequestResponse(message=e.message)
+        return SuccessResponse(data=summary, message="Gift sent")
 
 
 class AdminUserMessageView(APIView):

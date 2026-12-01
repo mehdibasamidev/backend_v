@@ -94,6 +94,7 @@ class AdminActionKind(models.TextChoices):
     BLOCKED = "blocked", "Account blocked"
     UNBLOCKED = "unblocked", "Account unblocked"
     NOTE = "note", "Internal note changed"
+    GIFT = "gift", "Gift sent"
 
 
 class AdminAuditLog(models.Model):
