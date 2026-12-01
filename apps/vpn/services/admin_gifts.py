@@ -3,9 +3,10 @@ Send a gift (a wallet credit) to a group of customers and tell them about
 it in Telegram.
 
 A gift is a wallet credit with its own source and Jalali period, so the
-panel can rank buyers of one month and skip whoever already got that
-month's gift. The Telegram message goes through the broadcast outbox - the
-web container still never talks to Telegram.
+panel can rank buyers of one period (a month, or the last 3/6/12 months)
+and skip whoever already got that period's gift. The Telegram message goes
+through the broadcast outbox - the web container still never talks to
+Telegram.
 """
 
 import uuid

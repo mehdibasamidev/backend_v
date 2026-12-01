@@ -1,9 +1,11 @@
 """
-Gift periods are calendar months of the Iranian (Jalali) calendar.
+Gift periods are windows of the Iranian (Jalali) calendar: one month such as
+"1405-09" (Azar 1405), or the rolling last 3, 6 or 12 months.
 
-A gift is tied to one month, e.g. "1405-09" (Azar 1405). Ranking and the
-"already gifted this period" check both use that window, so a customer who
-used to buy a lot but stopped naturally drops out of the next period.
+Ranking, the minimum payment count and the "already gifted this period" check
+all use the same window, keyed as "1405-09" or "1405-04..1405-09", so a
+customer who used to buy a lot but stopped naturally drops out of the next
+period while a second campaign is never blocked by the first.
 """
 
 import re
@@ -22,8 +24,6 @@ CYCLE_RE = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 CYCLE_CHOICES = 24
 # Rolling ranges, in months, that the panel can pick instead of one month.
 RANGE_MONTHS = (3, 6, 12)
-# A range gift is keyed as "1405-04..1405-09".
-MAX_CYCLE_LENGTH = 16
 DIGITS = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
 UTC = dt_timezone.utc
 
@@ -100,14 +100,9 @@ def current_cycle(today=None):
     return f"{jy:04d}-{jm:02d}"
 
 
-def current_month_index(today=None):
-    jy, jm, _ = today_jalali(today)
-    return jy * 12 + jm - 1
-
-
-def _start_of(index):
-    jy, jm = index // 12, index % 12 + 1
-    return _month_start(f"{jy:04d}-{jm:02d}")[0]
+def _cycle_of(month_index):
+    """Month number since year zero -> "1405-09"."""
+    return f"{month_index // 12:04d}-{month_index % 12 + 1:02d}"
 
 
 def cycle_label(cycle):
@@ -149,30 +144,34 @@ def parse_cycle(value=None, today=None):
 
 def parse_period(cycle=None, months=None, today=None):
     """One Jalali month, or a rolling range of the last 3/6/12 months."""
-    if months not in (None, "", 0):
-        try:
-            months = int(months)
-        except (TypeError, ValueError):
-            raise BadRequestException("Choose a period of 3, 6 or 12 months.")
-        if months not in RANGE_MONTHS:
-            raise BadRequestException("Choose a period of 3, 6 or 12 months.")
-        end_index = current_month_index(today)
-        start_index = end_index - months + 1
-        sy, sm = start_index // 12, start_index % 12 + 1
-        ey, em = end_index // 12, end_index % 12 + 1
-        return {
-            "cycle": f"{sy:04d}-{sm:02d}..{ey:04d}-{em:02d}",
-            "label": (
-                f"{fa_digits(months)} ماه اخیر "
-                f"({MONTHS[sm - 1]} تا {MONTHS[em - 1]} {fa_digits(ey)})"
-            ),
-            "start": _start_of(start_index),
-            "end": _start_of(end_index + 1),
-            "months": months,
-        }
-    window = parse_cycle(cycle, today)
-    window["months"] = None
-    return window
+    if not months:
+        window = parse_cycle(cycle, today)
+        window["months"] = None
+        return window
+    try:
+        months = int(months)
+    except (TypeError, ValueError):
+        raise BadRequestException("Choose a period of 3, 6 or 12 months.")
+    if months not in RANGE_MONTHS:
+        raise BadRequestException("Choose a period of 3, 6 or 12 months.")
+    jy, jm, _ = today_jalali(today)
+    last = jy * 12 + jm - 1
+    first = last - months + 1
+    first_cycle, last_cycle = _cycle_of(first), _cycle_of(last)
+    first_year, last_year = first // 12, last // 12
+    first_label = MONTHS[first % 12]
+    if first_year != last_year:
+        first_label += f" {fa_digits(first_year)}"
+    return {
+        "cycle": f"{first_cycle}..{last_cycle}",
+        "label": (
+            f"{fa_digits(months)} ماه اخیر "
+            f"({first_label} تا {MONTHS[last % 12]} {fa_digits(last_year)})"
+        ),
+        "start": _month_start(first_cycle)[0],
+        "end": _month_start(_cycle_of(last + 1))[0],
+        "months": months,
+    }
 
 
 def period_options(today=None):

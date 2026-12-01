@@ -9,6 +9,7 @@ from rest_framework.views import APIView
 
 from apps.referral.services.rewards import wallet_balance
 from apps.vpn.services.admin_gifts import send_gifts
+from apps.vpn.services.gift_cycles import RANGE_MONTHS
 from apps.vpn.services.admin_user_actions import (
     adjust_user_wallet,
     message_user,
@@ -49,7 +50,7 @@ class GiftRequestSerializer(serializers.Serializer):
         max_digits=12, decimal_places=2, min_value=Decimal("0.01"),
     )
     cycle = serializers.CharField(max_length=16, required=False, allow_blank=True)
-    months = serializers.IntegerField(required=False, min_value=1, max_value=36)
+    months = serializers.ChoiceField(choices=RANGE_MONTHS, required=False)
     note = serializers.CharField(max_length=200, required=False, allow_blank=True)
 
 

@@ -63,7 +63,7 @@ PAID_PROOFS = Q(
     vpn_subscriptions__payment_proofs__is_approved=True,
     vpn_subscriptions__payment_proofs__amount__gt=0,
 )
-USER_SORTS = ("total_paid", "payment_count", "cycle_paid", "cycle_count")
+USER_SORTS = ("total_paid", "payment_count", "cycle_paid")
 # Retention filters: who still has a running service, who is about to run
 # out, who never paid. `active_service` is the same definition the customer
 # sees - an approved subscription the panel is not missing.
@@ -209,8 +209,6 @@ class AdminUserListView(APIView):
             "has_next": paginator.page.has_next(),
             "cycle": window["cycle"],
             "cycle_label": window["label"],
-            "months": window["months"],
-            "min_payments": min_payments,
             "cycles": period_options(),
         })
 
