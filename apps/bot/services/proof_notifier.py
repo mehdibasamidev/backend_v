@@ -189,6 +189,14 @@ def _load_announcement(proof_id):
             fixed.append(f"نام سرویس در پنل: {_cut(subscription.xui_client_email, 60)}")
         if not subscription.subscription_link:
             fixed.append("لینک سرویس در دسترس نیست")
+    else:
+        # The service may already exist: it is provisioned at submission,
+        # so this review is the confirmation rather than the activation.
+        if subscription.xui_client_email and subscription.started_at:
+            if subscription.subscription_link:
+                fixed.append("⚡️ سرویس پیش از بررسی فعال شد (لینک در دکمه)")
+            else:
+                fixed.append("⚠️ سرویس پیش از بررسی ساخته شد ولی لینکش در دسترس نیست")
 
     free = []
     if is_renewal:
@@ -223,7 +231,8 @@ def _load_announcement(proof_id):
         image=image,
         filename=filename,
         has_receipt_image=bool(proof.receipt_image),
-        service_link=subscription.subscription_link if is_renewal else "",
+        # A purchase now has its link too, since it is already provisioned.
+        service_link=subscription.subscription_link,
     )
 
 

@@ -108,6 +108,14 @@ async def review(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     await query.answer()
 
+    # Read before approving: a provisioned client changes what approval
+    # does (caps lifted vs. service created) and what the buyer is told.
+    was_provisioned = bool(
+        proof.kind == PaymentProofKindChoices.PURCHASE
+        and proof.subscription.xui_client_email
+        and proof.subscription.started_at
+    )
+
     def _apply():
         if action == "approve":
             return approve_payment_proof(proof)
@@ -137,7 +145,11 @@ async def review(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     buyer_keyboard = None
     if action == "approve":
-        result_text = "✅ تایید شد و روی پنل اعمال شد."
+        result_text = (
+            "✅ تایید شد. سرویس از قبل فعال بود و حالا با حجم و مدت کامل ادامه می‌دهد."
+            if was_provisioned else
+            "✅ تایید شد و روی پنل اعمال شد."
+        )
         amounts = (
             f"{'حجم نامحدود' if proof.extra_gb == 0 else f'{proof.extra_gb} گیگ'}"
             f" / {proof.extra_days} روز"
@@ -162,6 +174,13 @@ async def review(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 f"سرویست از نو {amounts} شارژ شد."
                 f"{link_line}"
             )
+        elif was_provisioned:
+            buyer_text = (
+                "✅ پرداختت تایید شد!\n"
+                f"{service_line}\n"
+                f"سرویست که از قبل فعال شده بود، حالا کامل شد: "
+                f"{duration_label(subscription.duration_days)}"
+            )
         else:
             buyer_text = (
                 "🎉 پرداختت تایید شد و سرویست فعال شد!\n"
@@ -183,6 +202,10 @@ async def review(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         result_text = "❌ رد شد."
         buyer_text = (
+            "متاسفانه فیش پرداختت تایید نشد و سرویسی که فعال شده بود حذف شد.\n"
+            f"{service_line}\n"
+            "لطفاً با پشتیبانی در تماس باش."
+            if was_provisioned else
             "متاسفانه فیش پرداختت تایید نشد.\n"
             f"{service_line}\n"
             "لطفاً با پشتیبانی در تماس باش."

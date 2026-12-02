@@ -12,6 +12,7 @@ from apps.referral.services.rewards import quote_checkout_rewards
 from apps.vpn.models import PaymentProofSourceChoices
 from apps.vpn.serializers.subscriptions import UserVpnSubscriptionSerializer
 from apps.vpn.services.ai_receipt import analyze_payment_receipt
+from apps.vpn.services.provisional import auto_apply
 from apps.vpn.services.checkout import (
     create_paid_order,
     create_renewal_order,
@@ -129,6 +130,11 @@ class CheckoutView(APIView):
         except Exception as e:
             return ServerErrorResponse(errors=str(e))
 
+        # The service is created now rather than after review, so the
+        # customer is not offline while an admin gets to the receipt. Never
+        # raises: a panel failure just leaves the normal pending order.
+        applied_now = auto_apply(proof)
+
         # Best-effort only, and deliberately outside the transaction so a
         # slow/failing AI call can never roll back a real order.
         # The bot container announces this proof to the admins (outbox).
@@ -142,7 +148,11 @@ class CheckoutView(APIView):
             data=UserVpnSubscriptionSerializer(
                 subscription, context={'request': request}
             ).data,
-            message="Order submitted. An admin will review your payment shortly.",
+            message=(
+                "Order submitted. Your service is active now; an admin will confirm the payment shortly."
+                if applied_now else
+                "Order submitted. An admin will review your payment shortly."
+            ),
         )
 
 
@@ -211,6 +221,8 @@ class RenewSubscriptionView(APIView):
         except AppException as e:
             return BadRequestResponse(message=e.message)
 
+        applied_now = auto_apply(proof)
+
         # The bot container announces this proof to the admins (outbox).
         try:
             analyze_payment_receipt(proof)
@@ -222,7 +234,14 @@ class RenewSubscriptionView(APIView):
                 "amount": str(proof.amount),
                 "extra_days": proof.extra_days,
                 "extra_gb": proof.extra_gb,
-                "starts": "now" if current_period_used_up(subscription) else "after_current",
+                "starts": (
+                    "now" if applied_now or current_period_used_up(subscription)
+                    else "after_current"
+                ),
             },
-            message="Renewal submitted. An admin will review your payment shortly.",
+            message=(
+                "Renewal submitted and applied. An admin will confirm the payment shortly."
+                if applied_now else
+                "Renewal submitted. An admin will review your payment shortly."
+            ),
         )

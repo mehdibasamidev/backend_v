@@ -4,6 +4,7 @@ from apps.vpn.models import (
     InboundGroup,
     VpnPlan,
     VpnPricingConfig,
+    ProvisionalAccessConfig,
     UserVpnSubscription,
     PaymentProof,
     XuiInbound,
@@ -45,6 +46,13 @@ class AdminVpnPlanSerializer(serializers.ModelSerializer):
         if qs.exists():
             raise serializers.ValidationError("A plan with this name already exists.")
         return value
+
+
+class AdminProvisionalAccessSerializer(serializers.ModelSerializer):
+    class Meta:
+        model = ProvisionalAccessConfig
+        fields = ["is_enabled", "volume_gb_cap", "days_cap", "updated_at"]
+        read_only_fields = ["updated_at"]
 
 
 class AdminPricingConfigSerializer(serializers.ModelSerializer):

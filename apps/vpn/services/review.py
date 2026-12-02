@@ -5,8 +5,11 @@ from apps.referral.services.rewards import award_first_purchase, lock_purchase_r
 from apps.vpn.models import PaymentProof, PaymentProofKindChoices
 from apps.vpn.services.provisioning import (
     activate_subscription,
+    complete_provisional,
     reject_subscription,
     reset_subscription_period,
+    revert_applied_renewal,
+    revert_provisional_purchase,
     subscription_period_used_up,
 )
 from config.utils.exceptions import BadRequestException
@@ -29,11 +32,17 @@ def approve_payment_proof(proof, reviewed_by=None, admin_note=""):
     Telegram bot button all behave identically.
 
     A PURCHASE proof activates the subscription (creates the panel client).
+    When the service was already provisioned before review
+    (services/provisional.py), there is no client to create here: the caps
+    of that provisional activation are lifted instead.
+
     A RENEWAL proof resets the client to exactly the renewed amounts - right
     away if the current period has run out (volume or days), otherwise it is
     QUEUED: approved now, applied by the bot container's monitor
     (apply_queued_renewal) the moment that period ends, so the customer
-    still gets to use what they already paid for.
+    still gets to use what they already paid for. A renewal that was
+    already applied provisionally (proof.applied_at is set) is only
+    approved; the panel is already right.
     """
     referral = lock_purchase_referral(proof)
     proof = _lock_pending_proof(proof)
@@ -44,12 +53,19 @@ def approve_payment_proof(proof, reviewed_by=None, admin_note=""):
     applied_at = timezone.now()
     if proof.kind == PaymentProofKindChoices.RENEWAL:
         subscription = proof.subscription
-        if subscription_period_used_up(subscription):
+        if proof.applied_at is not None:
+            # Applied when it was submitted, because the old period was over.
+            applied_at = proof.applied_at
+        elif subscription_period_used_up(subscription):
             reset_subscription_period(subscription, proof.extra_days, proof.extra_gb)
         else:
             applied_at = None
     else:
-        subscription = activate_subscription(proof.subscription)
+        subscription = proof.subscription
+        if subscription.xui_client_email and subscription.started_at:
+            subscription = complete_provisional(subscription)
+        else:
+            subscription = activate_subscription(subscription)
 
     proof.is_approved = True
     proof.reviewed_by = reviewed_by
@@ -98,6 +114,13 @@ def reject_payment_proof(proof, reviewed_by=None, admin_note=""):
     Rejecting a renewal must NOT kill the subscription - the user still
     has whatever they already paid for. Only a rejected initial purchase
     marks the subscription itself as rejected.
+
+    A service that was provisioned before review is taken back down first:
+    the purchase's panel client is deleted, and a renewal that was already
+    applied (proof.applied_at set) has its client switched off - its
+    previous period had run out, which is why it applied at all. The panel
+    call comes before the rejection is recorded, so a failure leaves the
+    proof pending and the admin can press reject again.
     """
     proof = _lock_pending_proof(proof)
     proof.is_approved = False
@@ -109,5 +132,12 @@ def reject_payment_proof(proof, reviewed_by=None, admin_note=""):
     release_checkout_reward(proof)
 
     if proof.kind == PaymentProofKindChoices.PURCHASE:
-        return reject_subscription(proof.subscription)
-    return proof.subscription
+        subscription = proof.subscription
+        if subscription.xui_client_email and subscription.started_at:
+            revert_provisional_purchase(subscription)
+        return reject_subscription(subscription)
+
+    subscription = proof.subscription
+    if proof.applied_at is not None:
+        revert_applied_renewal(subscription)
+    return subscription

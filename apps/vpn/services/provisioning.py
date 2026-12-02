@@ -141,12 +141,36 @@ def generate_xui_client_email(user, panel_client=None):
     )
 
 
-def activate_subscription(subscription):
+def _capped_days(days, cap):
+    """The days a provisionally activated service lasts; 0 cap = the full duration."""
+    if not cap:
+        return days
+    if not days:
+        # The plan has no time limit; the cap is then the only limit.
+        return cap
+    return min(days, cap)
+
+
+def _capped_volume_gb(volume_gb, cap):
+    """The GB a provisionally activated service gets; 0 cap = the full volume."""
+    if not cap:
+        return volume_gb
+    if not volume_gb:
+        # The plan is unlimited; the cap is then the only limit.
+        return cap
+    return min(volume_gb, cap)
+
+
+def activate_subscription(subscription, *, days_cap=0, gb_cap=0):
     """
-    Called after an admin approves the payment proof for a subscription.
     Creates the client on the 3x-ui panel (attached to every inbound of the
     plan's group at once), then fetches the server-generated uuid/subId so
     we can build the subscription link.
+
+    Called on admin approval, and - while the receipt is still waiting for
+    that approval - right after submission (services/provisional.py), where
+    the caps give the customer a usable but limited service. Approval then
+    calls complete_provisional to lift the caps.
     """
     client = ThreeXUiClient()
     # Resolved now, at approval, from the plan's current group and then
@@ -156,10 +180,12 @@ def activate_subscription(subscription):
     inbound_ids = resolve_inbound_ids(subscription)
 
     now = timezone.now()
+    days = _capped_days(subscription.duration_days, days_cap)
+    volume_gb = _capped_volume_gb(subscription.volume_gb, gb_cap)
     # Zero is the shared sentinel for a service with no time limit.
-    expires_at = now + timedelta(days=subscription.duration_days) if subscription.duration_days else None
+    expires_at = now + timedelta(days=days) if days else None
     expiry_time_ms = int(expires_at.timestamp() * 1000) if expires_at else 0
-    total_gb_bytes = 0 if subscription.is_unlimited_volume else subscription.volume_gb * (1024 ** 3)
+    total_gb_bytes = 0 if volume_gb == 0 else volume_gb * (1024 ** 3)
     limit_ip = 0 if subscription.is_unlimited_users else subscription.max_concurrent_users
 
     # Reuse the existing label on re-activation; otherwise mint one.
@@ -185,6 +211,8 @@ def activate_subscription(subscription):
     subscription.xui_client_subid = xui_client.get("subId", "")
     subscription.xui_inbound_ids = inbound_ids
     subscription.subscription_link = _build_subscription_link(subscription.xui_client_subid)
+    # The panel's real quota, which a provisional activation may have capped.
+    subscription.volume_gb = volume_gb
     subscription.total_traffic_bytes = total_gb_bytes
     subscription.started_at = now
     subscription.expires_at = expires_at
@@ -196,8 +224,106 @@ def activate_subscription(subscription):
     subscription.save(update_fields=[
         "xui_client_email", "xui_client_uuid", "xui_client_subid",
         "xui_inbound_ids", "subscription_link", "total_traffic_bytes",
+        "volume_gb",
         "started_at", "expires_at", "status", "updated_at",
     ])
+    return subscription
+
+
+def _full_volume_gb(subscription):
+    """What the customer actually bought, before any provisional cap."""
+    if subscription.purchased_volume_gb is not None:
+        return subscription.purchased_volume_gb
+    if subscription.plan is not None:
+        return subscription.plan.volume_gb
+    return subscription.volume_gb
+
+
+def complete_provisional(subscription):
+    """
+    Lifts the provisional caps after an admin approved the receipt: the
+    client's quota and expiry are moved to exactly what was purchased,
+    counted from the moment it was activated (so a review an hour later
+    costs the customer nothing, and grants nothing extra either).
+
+    Expressed as bulkAdjust deltas; when nothing was capped both are 0 and
+    the panel is not called at all.
+    """
+    if not subscription.xui_client_email:
+        raise ValueError("Subscription has no provisioned client to complete")
+
+    client = ThreeXUiClient()
+    email = subscription.xui_client_email
+    details = client.get_client(email)
+    panel_client = details.get("client") or {}
+
+    full_gb = _full_volume_gb(subscription)
+    target_total = 0 if full_gb == 0 else full_gb * _GB
+    current_total = panel_client.get("totalGB") or 0
+    add_bytes = target_total - current_total
+
+    started_at = subscription.started_at or timezone.now()
+    target_expiry = (
+        started_at + timedelta(days=subscription.duration_days)
+        if subscription.duration_days else None
+    )
+    current_expiry_ms = panel_client.get("expiryTime") or 0
+    if current_expiry_ms and target_expiry:
+        current_expiry = datetime.fromtimestamp(current_expiry_ms / 1000, tz=dt_timezone.utc)
+        add_days = math.ceil((target_expiry - current_expiry).total_seconds() / 86400)
+    else:
+        # An unlimited-duration client (expiryTime 0) keeps that; bulkAdjust
+        # ignores addDays for it anyway.
+        add_days = 0
+
+    if add_days or add_bytes:
+        client.bulk_adjust(emails=[email], add_days=add_days, add_bytes=add_bytes)
+    client.bulk_enable([email])
+
+    subscription.volume_gb = full_gb
+    subscription.total_traffic_bytes = target_total
+    subscription.expires_at = target_expiry
+    subscription.save(update_fields=[
+        "volume_gb", "total_traffic_bytes", "expires_at", "updated_at",
+    ])
+    return subscription
+
+
+def revert_provisional_purchase(subscription):
+    """
+    Removes the client a provisional activation created, after the receipt
+    was rejected. Called before the rejection is recorded: failing here
+    leaves the proof pending so the admin can press reject again, instead
+    of leaving a working service behind a rejected payment.
+    """
+    if not subscription.xui_client_email:
+        return subscription
+    client = ThreeXUiClient()
+    try:
+        client.delete_client(subscription.xui_client_email)
+    except XuiClientNotFound:
+        # Already gone from the panel - nothing left to take down.
+        pass
+    subscription.subscription_link = ""
+    subscription.save(update_fields=["subscription_link", "updated_at"])
+    return subscription
+
+
+def revert_applied_renewal(subscription):
+    """
+    Suspends the service after an auto-applied renewal was rejected. The
+    renewal was only applied once the previous period was used up, so
+    switching the client off is exactly the state it was in before.
+    """
+    if not subscription.xui_client_email:
+        return subscription
+    client = ThreeXUiClient()
+    try:
+        client.bulk_disable([subscription.xui_client_email])
+    except XuiClientNotFound:
+        pass
+    subscription.status = SubscriptionStatusChoices.EXPIRED
+    subscription.save(update_fields=["status", "updated_at"])
     return subscription
 
 

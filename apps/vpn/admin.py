@@ -5,6 +5,7 @@ from apps.vpn.models import (
     InboundGroup,
     VpnPlan,
     VpnPricingConfig,
+    ProvisionalAccessConfig,
     UserVpnSubscription,
     PaymentProof,
     XuiInbound,
@@ -92,6 +93,19 @@ class VpnPlanAdmin(admin.ModelAdmin):
 class VpnPricingConfigAdmin(admin.ModelAdmin):
     list_display = ("price_per_gb", "price_per_extra_days", "price_per_extra_user", "is_active", "updated_at")
     list_filter = ("is_active",)
+
+
+@admin.register(ProvisionalAccessConfig)
+class ProvisionalAccessConfigAdmin(admin.ModelAdmin):
+    list_display = ("is_enabled", "volume_gb_cap", "days_cap", "updated_at")
+
+    def has_add_permission(self, request):
+        # One row, created on demand with the defaults - a second would make
+        # which config is in force ambiguous.
+        return not ProvisionalAccessConfig.objects.exists()
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 _PROOF_ACCOUNTING_FIELDS = (

@@ -187,6 +187,51 @@ class VpnPricingConfig(models.Model):
         return config
 
 
+class ProvisionalAccessConfig(models.Model):
+    """
+    Whether a paid order is provisioned before an admin reviews the receipt,
+    and how much it may use until that review.
+
+    Defaults grant the full service: waiting for a human to look at the
+    transfer is dead time for a customer who has already paid. The caps let
+    an admin shrink that window while travelling, and is_enabled turns the
+    whole behaviour off without a deploy.
+    """
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    is_enabled = models.BooleanField(
+        default=True,
+        help_text="Provision a service as soon as its receipt is submitted, before review.",
+    )
+    volume_gb_cap = models.PositiveIntegerField(
+        default=0,
+        help_text="Until review, new services get at most this much traffic. 0 = the plan's full volume.",
+    )
+    days_cap = models.PositiveIntegerField(
+        default=0,
+        help_text="Until review, new services last at most this many days. 0 = the plan's full duration.",
+    )
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        verbose_name = "Provisional access config"
+        verbose_name_plural = "Provisional access config"
+
+    def __str__(self):
+        state = "enabled" if self.is_enabled else "disabled"
+        return f"Provisional access ({state}, {self.volume_gb_cap}GB / {self.days_cap}d cap)"
+
+    @classmethod
+    def get_current(cls):
+        """
+        The single config row, created with the full-access defaults the
+        first time it is asked for - so a fresh deploy works without setup.
+        """
+        config = cls.objects.order_by("updated_at").first()
+        if config is None:
+            config = cls.objects.create()
+        return config
+
+
 class UserVpnSubscription(models.Model):
     """
     A single purchased/activated VPN service instance owned by a user.

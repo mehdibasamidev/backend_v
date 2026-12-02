@@ -9,12 +9,14 @@ from rest_framework.views import APIView
 from apps.vpn.models import (
     VpnPlan,
     VpnPricingConfig,
+    ProvisionalAccessConfig,
     UserVpnSubscription,
     PaymentProof,
 )
 from apps.vpn.serializers.admin import (
     AdminVpnPlanSerializer,
     AdminPricingConfigSerializer,
+    AdminProvisionalAccessSerializer,
     AdminPaymentProofSerializer,
     AdminSubscriptionSerializer,
 )
@@ -186,6 +188,45 @@ class AdminPricingConfigView(APIView):
         return SuccessResponse(
             data=serializer.data,
             message="Pricing config updated successfully",
+        )
+
+
+class AdminProvisionalAccessView(APIView):
+    """
+    The single provisional-access config: whether a paid order is
+    provisioned before review, and its optional traffic/duration caps.
+
+    GET creates the row with the defaults (enabled, no caps) if the
+    deployment has never saved it, so the admin panel always has something
+    to show and the feature works out of the box.
+    """
+    permission_classes = [IsAdminUser]
+    renderer_classes = [JSONRenderer]
+    parser_classes = [JSONParser]
+
+    @swagger_auto_schema(
+        responses={200: create_response_serializer(
+            data_serializer_class=AdminProvisionalAccessSerializer,
+            text_message="Provisional access config retrieved successfully",
+        )},
+    )
+    def get(self, request):
+        config = ProvisionalAccessConfig.get_current()
+        return SuccessResponse(
+            data=AdminProvisionalAccessSerializer(config).data,
+            message="Provisional access config retrieved successfully",
+        )
+
+    @swagger_auto_schema(request_body=AdminProvisionalAccessSerializer)
+    def patch(self, request):
+        config = ProvisionalAccessConfig.get_current()
+        serializer = AdminProvisionalAccessSerializer(config, data=request.data, partial=True)
+        if not serializer.is_valid():
+            return BadRequestResponse(errors=serializer.errors)
+        serializer.save()
+        return SuccessResponse(
+            data=serializer.data,
+            message="Provisional access config updated successfully",
         )
 
 

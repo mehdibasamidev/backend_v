@@ -22,6 +22,7 @@ from apps.vpn.views.admin_panel import (
     AdminPlanListCreateView,
     AdminPlanDetailView,
     AdminPricingConfigView,
+    AdminProvisionalAccessView,
     AdminPaymentProofListView,
     AdminPendingCountView,
     AdminSubscriptionListView,
@@ -77,6 +78,11 @@ urlpatterns = [
     path("vpn/admin/plans/<uuid:plan_id>/", AdminPlanDetailView.as_view(), name="vpn-admin-plan-detail"),
 
     path("vpn/admin/pricing-config/", AdminPricingConfigView.as_view(), name="vpn-admin-pricing-config"),
+    path(
+        "vpn/admin/provisional-access/",
+        AdminProvisionalAccessView.as_view(),
+        name="vpn-admin-provisional-access",
+    ),
 
     # Mirror of the 3x-ui panel's inbounds, and the groups plans provision
     # onto. sync/ stays ahead of any parameterised inbounds/ route.
