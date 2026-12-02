@@ -4,7 +4,7 @@ from asgiref.sync import sync_to_async
 from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from apps.bot.services.formatting import rtl_line, service_label, duration_label
+from apps.bot.services.formatting import client_name, rtl_line, service_label, duration_label
 from apps.bot.services.admin_access import check_can_review
 from apps.vpn.models import PaymentProof
 from apps.vpn.models import PaymentProofKindChoices
@@ -17,6 +17,32 @@ _NOT_APPLIED = "⚠️ اعمال نشد:"
 # Keeps the edited caption inside Telegram's 1024 limit; proof_notifier
 # leaves room for this line when it builds the caption.
 _MAX_REASON_LENGTH = 200
+# copy_text buttons take at most 256 UTF-16 units of text.
+_COPY_TEXT_LIMIT = 256
+
+
+def _service_link_message(subscription):
+    """
+    The link of the service this approval just created or renewed, plus the
+    panel client name, so an admin can open the subscription and find the
+    client on the 3x-ui panel for a small check or fix.
+
+    Sent as its own message rather than appended to the receipt: a photo
+    receipt's caption has no room guaranteed for a link, and a link that
+    does not fit would lose the whole result line with it.
+    """
+    link = subscription.subscription_link
+    if not link:
+        return None, None
+
+    lines = [rtl_line("🔗 لینک ساب این سرویس"), link]
+    if subscription.xui_client_email:
+        lines.append(rtl_line(f"نام سرویس در پنل: {client_name(subscription.xui_client_email)}"))
+
+    rows = [[InlineKeyboardButton("🔗 باز کردن لینک ساب", url=link)]]
+    if len(link.encode("utf-16-le")) // 2 <= _COPY_TEXT_LIMIT:
+        rows.append([InlineKeyboardButton("📋 کپی لینک ساب", copy_text=CopyTextButton(link))])
+    return "\n".join(lines), InlineKeyboardMarkup(rows)
 
 
 async def _append_status(context, query, status_line, *, keep_buttons=False):
@@ -163,6 +189,20 @@ async def review(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     await _append_status(context, query, result_text)
+
+    if action == "approve":
+        details, details_keyboard = await sync_to_async(_service_link_message)(subscription)
+        if details:
+            try:
+                await context.bot.send_message(
+                    chat_id=query.message.chat_id, text=details,
+                    reply_to_message_id=query.message.message_id,
+                    reply_markup=details_keyboard, disable_web_page_preview=True,
+                )
+            except Exception:
+                # The approval stands and the buyer has the link; an admin
+                # can still read it in the app's admin panel.
+                logger.exception("Could not post the service link for proof %s", proof_id)
 
     telegram_profile = await sync_to_async(lambda: getattr(subscription.user, "telegram_profile", None))()
     if telegram_profile:
