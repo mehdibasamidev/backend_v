@@ -7,7 +7,7 @@ from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup,
 from telegram.ext import ContextTypes
 
 from apps.bot.models import TelegramProfile
-from apps.bot.services.formatting import fa_decimal_amount, fa_price
+from apps.bot.services.formatting import activation_message, fa_decimal_amount, fa_price
 from apps.referral.models import RewardKind
 from apps.referral.services.rewards import wallet_balance
 from apps.vpn.models import PaymentProofSourceChoices
@@ -145,18 +145,18 @@ async def _submit(message, context, profile, order, image=None, receipt_text="",
             pass
 
     # The service is ready before the admin gets to the receipt; the review
-    # that follows is the confirmation, not the activation.
+    # that follows is the confirmation, not the activation - so this is the
+    # only message the buyer gets about it.
     applied = await sync_to_async(auto_apply)(proof)
     keyboard = None
     if applied:
-        link = await sync_to_async(lambda: proof.subscription.subscription_link)()
-        text = "✅ ثبت شد و سرویست از همین حالا فعال است!"
-        if link:
-            text += f"\n\n🔗 لینک اشتراک\n{link}"
-            if len(link.encode("utf-16-le")) // 2 <= 256:
-                keyboard = InlineKeyboardMarkup([[
-                    InlineKeyboardButton("📋 کپی لینک اشتراک", copy_text=CopyTextButton(link)),
-                ]])
+        subscription = proof.subscription
+        text = await sync_to_async(activation_message)(subscription)
+        link = subscription.subscription_link
+        if link and len(link.encode("utf-16-le")) // 2 <= 256:
+            keyboard = InlineKeyboardMarkup([[
+                InlineKeyboardButton("📋 کپی لینک اشتراک", copy_text=CopyTextButton(link)),
+            ]])
     else:
         text = "سفارش ثبت شد ✅ نتیجه بعد از بررسی ادمین اعلام می‌شود."
     await message.reply_text(text, reply_markup=keyboard, disable_web_page_preview=True)

@@ -65,3 +65,27 @@ def service_label(subscription):
     if not subscription.xui_client_email:
         return service_name(subscription)
     return f"{client_name(subscription.xui_client_email)} | {service_name(subscription)}"
+
+
+def activation_message(subscription):
+    """
+    The one message the buyer gets - purchase and renewal alike - when the
+    service goes live at submission. The receipt is approved later, so the
+    customer is told once here; the approval must not send a second one.
+    """
+    lines = [
+        "🎉 سرویست فعال شد!",
+        "پرداخت به صورت هوشمند تایید شده و بعد از بررسی ادمین نهایی می‌شود.",
+        "",
+        rtl_line(f"سرویس: {service_label(subscription)}"),
+        f"مدت: {duration_label(subscription.duration_days)}",
+    ]
+    if subscription.subscription_link:
+        lines += [
+            "",
+            "🔗 لینک اشتراک شما",
+            subscription.subscription_link,
+            "",
+            "راهنما: لینک را کپی کن و در برنامهٔ اتصال، گزینهٔ افزودن اشتراک از لینک را بزن.",
+        ]
+    return "\n".join(lines)

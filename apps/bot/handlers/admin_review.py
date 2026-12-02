@@ -4,7 +4,12 @@ from asgiref.sync import sync_to_async
 from telegram import CopyTextButton, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
-from apps.bot.services.formatting import client_name, rtl_line, service_label, duration_label
+from apps.bot.services.formatting import (
+    activation_message,
+    client_name,
+    rtl_line,
+    service_label,
+)
 from apps.bot.services.admin_access import check_can_review
 from apps.vpn.models import PaymentProof
 from apps.vpn.models import PaymentProofKindChoices
@@ -19,6 +24,15 @@ _NOT_APPLIED = "⚠️ اعمال نشد:"
 _MAX_REASON_LENGTH = 200
 # copy_text buttons take at most 256 UTF-16 units of text.
 _COPY_TEXT_LIMIT = 256
+
+
+def _stored_applied_at(proof_id):
+    """The proof's applied_at as approval just saved it (the instance in
+    hand still holds the value from before the review)."""
+    return (
+        PaymentProof.objects.filter(id=proof_id)
+        .values_list("applied_at", flat=True).first()
+    )
 
 
 def _service_link_message(subscription):
@@ -144,21 +158,32 @@ async def review(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"\nلینک ساب: {subscription.subscription_link}" if subscription.subscription_link else ""
     )
     buyer_keyboard = None
+    buyer_text = ""
     if action == "approve":
         result_text = (
             "✅ تایید شد. سرویس از قبل فعال بود و حالا با حجم و مدت کامل ادامه می‌دهد."
             if was_provisioned else
             "✅ تایید شد و روی پنل اعمال شد."
         )
-        amounts = (
-            f"{'حجم نامحدود' if proof.extra_gb == 0 else f'{proof.extra_gb} گیگ'}"
-            f" / {proof.extra_days} روز"
-        )
-        if is_renewal and proof.applied_at is None:
-            # Queued: the current period still has volume and days left.
+        # The buyer was already told the service is live, once, when it was
+        # provisioned at submission: a second message on approval would just
+        # repeat it.
+        already_informed = was_provisioned or (is_renewal and proof.applied_at is not None)
+        # A renewal is queued only when approval left applied_at empty; it is
+        # applied now when either the submission applied it or this approval
+        # just reset the panel.
+        applied_at = await sync_to_async(_stored_applied_at)(proof_id) if is_renewal else None
+        if is_renewal and applied_at is None:
+            # Queued: the current period still has volume and days left, so
+            # nothing went live at submission and this is the buyer's only
+            # message about it.
             result_text = (
                 "✅ تایید شد. هنوز از دوره فعلی حجم و روز مونده؛ تمدید وقتی "
                 "یکی از اون‌ها تموم بشه خودکار روی پنل اعمال میشه."
+            )
+            amounts = (
+                f"{'حجم نامحدود' if proof.extra_gb == 0 else f'{proof.extra_gb} گیگ'}"
+                f" / {proof.extra_days} روز"
             )
             buyer_text = (
                 "🎉 تمدیدت تایید شد!\n"
@@ -167,38 +192,17 @@ async def review(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 " تا اون موقع از باقی‌مونده دوره فعلی استفاده کن."
                 f"{link_line}"
             )
-        elif is_renewal:
-            buyer_text = (
-                "🎉 تمدیدت تایید شد و فعال شد!\n"
-                f"{service_line}\n"
-                f"سرویست از نو {amounts} شارژ شد."
-                f"{link_line}"
-            )
-        elif was_provisioned:
-            buyer_text = (
-                "✅ پرداختت تایید شد!\n"
-                f"{service_line}\n"
-                f"سرویست که از قبل فعال شده بود، حالا کامل شد: "
-                f"{duration_label(subscription.duration_days)}"
-            )
-        else:
-            buyer_text = (
-                "🎉 پرداختت تایید شد و سرویست فعال شد!\n"
-                f"{service_line}\n"
-                f"مدت: {duration_label(subscription.duration_days)}"
-            )
-            if subscription.subscription_link:
-                link = subscription.subscription_link
-                buyer_text += (
-                    f"\n\n🔗 لینک اشتراک شما\n{link}\n\n"
-                    "راهنما: لینک را کپی کن و در برنامهٔ اتصال، گزینهٔ افزودن اشتراک از لینک را بزن."
-                )
-                if len(link.encode("utf-16-le")) // 2 <= 256:
-                    buyer_keyboard = InlineKeyboardMarkup([[
-                        InlineKeyboardButton("📋 کپی لینک اشتراک", copy_text=CopyTextButton(link)),
-                    ]])
-                else:
-                    buyer_text += "\nبرای کپی، روی لینک نگه‌دار."
+        elif not already_informed:
+            # Nothing could be provisioned at submission (the panel was down,
+            # or the switch is off): this is the buyer's activation message.
+            buyer_text = activation_message(subscription)
+            link = subscription.subscription_link
+            if link and len(link.encode("utf-16-le")) // 2 <= _COPY_TEXT_LIMIT:
+                buyer_keyboard = InlineKeyboardMarkup([[
+                    InlineKeyboardButton("📋 کپی لینک اشتراک", copy_text=CopyTextButton(link)),
+                ]])
+            elif link:
+                buyer_text += "\nبرای کپی، روی لینک نگه‌دار."
     else:
         result_text = "❌ رد شد."
         buyer_text = (
@@ -228,7 +232,7 @@ async def review(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 logger.exception("Could not post the service link for proof %s", proof_id)
 
     telegram_profile = await sync_to_async(lambda: getattr(subscription.user, "telegram_profile", None))()
-    if telegram_profile:
+    if telegram_profile and buyer_text:
         await context.bot.send_message(
             chat_id=telegram_profile.telegram_user_id, text=buyer_text,
             reply_markup=buyer_keyboard, disable_web_page_preview=True,
