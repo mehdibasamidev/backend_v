@@ -149,7 +149,7 @@ class CheckoutView(APIView):
                 subscription, context={'request': request}
             ).data,
             message=(
-                "Order submitted. Your service is active now; an admin will confirm the payment shortly."
+                "Order submitted. Your service is active now."
                 if applied_now else
                 "Order submitted. An admin will review your payment shortly."
             ),

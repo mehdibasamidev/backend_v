@@ -133,8 +133,6 @@ async def list_subscriptions(update: Update, context: ContextTypes.DEFAULT_TYPE,
             if subscription.subscription_link:
                 rows.append(rtl_line(f"لینک ساب: {subscription.subscription_link}"))
         line = "\n".join(rows)
-        if subscription.has_pending_proof:
-            line += "\n⏳ یک فیش در انتظار بررسی داری"
         queued = subscription.renewal["queued_renewal"]
         if queued:
             line += (
@@ -155,7 +153,7 @@ RENEWAL_UNAVAILABLE_FA = {
     "service_removed": "این سرویس از پنل حذف شده و دیگر قابل تمدید نیست. برای ادامه سرویس جدید بخر.",
     "panel_unreachable": "فعلاً نتونستم سرویس رو در پنل بررسی کنم. دوباره تلاش کن.",
     "not_activated": "این سرویس هنوز فعال نشده.",
-    "pending_review": "یک فیش برای این سرویس در انتظار بررسی ادمینه.",
+    "pending_review": "یک درخواست تمدید برای این سرویس ثبت شده؛ کمی بعد دوباره امتحان کن.",
     "already_queued": "تمدید این سرویس قبلاً پرداخت شده و بعد از تموم شدن دوره فعلی خودکار فعال میشه.",
     "plan_retired": "این پلن دیگه فروخته نمیشه. لطفاً یکی از پلن‌های فعلی رو بخر.",
     "pricing_unavailable": "قیمت‌گذاری پلن سفارشی تغییر کرده و این ترکیب دیگه قابل تمدید نیست. لطفاً پلن جدید بخر.",
@@ -206,7 +204,7 @@ async def start_renewal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     amounts = _amounts(extra_days, extra_gb)
     if starts_now:
         when = (
-            f"بلافاصله بعد از تایید ادمین، سرویست از نو {amounts} شارژ میشه."
+            f"بعد از ثبت فیش، سرویست از نو {amounts} شارژ میشه."
             "\nاگه چیزی از حجم یا روز قبلی مونده باشه، به دوره جدید اضافه نمیشه."
         )
     else:

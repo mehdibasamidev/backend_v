@@ -150,10 +150,7 @@ async def _submit(message, context, profile, order, image=None, receipt_text="",
     keyboard = None
     if applied:
         link = await sync_to_async(lambda: proof.subscription.subscription_link)()
-        text = (
-            "✅ ثبت شد و سرویست از همین حالا فعال است!\n"
-            "تایید نهایی واریزی با ادمین است؛ اگر فیش معتبر نباشد سرویس حذف می‌شود."
-        )
+        text = "✅ ثبت شد و سرویست از همین حالا فعال است!"
         if link:
             text += f"\n\n🔗 لینک اشتراک\n{link}"
             if len(link.encode("utf-16-le")) // 2 <= 256:
