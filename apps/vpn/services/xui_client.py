@@ -82,8 +82,23 @@ class ThreeXUiClient:
 
     def get_client(self, email):
         """Returns {client, externalLinks, inboundIds, usedTraffic}."""
-        payload = self._request("GET", f"/panel/api/clients/get/{email}")
-        return payload.get("obj") or {}
+        try:
+            payload = self._request("GET", f"/panel/api/clients/get/{email}")
+        except XuiApiException as exc:
+            # A deleted client is answered differently across panel builds:
+            # a failure whose msg is "Obtain (record not found)" here, or
+            # success with a null obj below. Both mean the client is gone,
+            # so callers must not treat them as a retryable panel error.
+            message = getattr(exc, "message", "") or str(exc)
+            if "not found" in message.lower():
+                raise XuiClientNotFound(
+                    f"Client '{email}' was not found on the panel."
+                ) from exc
+            raise
+        details = payload.get("obj")
+        if details is None:
+            raise XuiClientNotFound(f"Client '{email}' was not found on the panel.")
+        return details
 
     def bulk_adjust(self, emails, add_days=0, add_bytes=0, flow=None):
         """

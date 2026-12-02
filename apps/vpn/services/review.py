@@ -1,3 +1,5 @@
+import logging
+
 from django.db import transaction
 from django.utils import timezone
 
@@ -6,13 +8,24 @@ from apps.vpn.models import PaymentProof, PaymentProofKindChoices
 from apps.vpn.services.provisioning import (
     activate_subscription,
     complete_provisional,
+    mark_panel_client_missing,
     reject_subscription,
     reset_subscription_period,
     revert_applied_renewal,
     revert_provisional_purchase,
     subscription_period_used_up,
 )
+from apps.vpn.services.xui_client import XuiClientNotFound
 from config.utils.exceptions import BadRequestException
+
+
+logger = logging.getLogger("apps")
+
+
+class RenewalClientMissing(Exception):
+    """A queued renewal whose panel client was deleted: it can never be
+    applied, so the customer's payment needs an admin decision instead of
+    the monitor retrying it every minute."""
 
 
 def _lock_pending_proof(proof):
@@ -93,7 +106,21 @@ def apply_queued_renewal(proof_id):
         .filter(id=proof_id, kind=PaymentProofKindChoices.RENEWAL, is_approved=True, applied_at__isnull=True)
         .first()
     )
-    if proof is None or not subscription_period_used_up(proof.subscription):
+    if proof is None:
+        return None
+    try:
+        period_used_up = subscription_period_used_up(proof.subscription)
+    except XuiClientNotFound:
+        # Not a transient panel error: the client is gone for good. Cancel
+        # the service the same way the usage sweep does and let the caller
+        # tell the admins, rather than raising every single minute.
+        logger.error(
+            "Queued renewal %s cannot be applied: client %s is gone from the panel",
+            proof.id, proof.subscription.xui_client_email,
+        )
+        mark_panel_client_missing(proof.subscription)
+        raise RenewalClientMissing(str(proof.id)) from None
+    if not period_used_up:
         return None
 
     claimed_at = timezone.now()

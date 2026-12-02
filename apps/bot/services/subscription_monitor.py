@@ -17,6 +17,7 @@ from django.db.models import Q
 from django.utils import timezone
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 
+from apps.bot.services.admin_access import admin_chat_ids
 from apps.bot.services.formatting import rtl_line, service_label
 from apps.vpn.models import (
     PaymentProof,
@@ -29,7 +30,7 @@ from apps.vpn.services.provisioning import (
     fetch_client_traffic,
     mark_panel_client_missing,
 )
-from apps.vpn.services.review import apply_queued_renewal
+from apps.vpn.services.review import RenewalClientMissing, apply_queued_renewal
 from apps.vpn.services.xui_client import XuiClientNotFound
 
 logger = logging.getLogger("apps")
@@ -192,6 +193,9 @@ def _queued_renewal_ids():
     return list(
         PaymentProof.objects.filter(
             kind=PaymentProofKindChoices.RENEWAL, is_approved=True, applied_at__isnull=True,
+            # A service whose client is gone can never be renewed; its paid
+            # proof waits for the admins instead of being retried every tick.
+            subscription__panel_client_missing_at__isnull=True,
         )
         .order_by("reviewed_at")
         .values_list("id", flat=True)
@@ -217,6 +221,37 @@ def _renewal_started_message(subscription_id, proof_id):
     )
 
 
+def _renewal_stuck_notice(proof_id):
+    """(chat_ids, text) for a renewal whose panel client no longer exists."""
+    proof = (
+        PaymentProof.objects.select_related("subscription")
+        .filter(id=proof_id).first()
+    )
+    if proof is None:
+        return None
+    subscription = proof.subscription
+    volume = "حجم نامحدود" if proof.extra_gb == 0 else f"{proof.extra_gb} گیگ"
+    text = (
+        "⚠️ تمدید در صف اعمال نشد: کلاینت این سرویس روی پنل حذف شده است.\n"
+        + rtl_line(f"سرویس: {service_label(subscription)}") + "\n"
+        + f"پرداخت تمدید ({volume} / {proof.extra_days} روز) اعمال نشده و سرویس لغو شد؛"
+        " لطفاً دستی بررسی کن (بازگشت وجه یا سرویس جدید)."
+    )
+    return admin_chat_ids(), text
+
+
+async def _tell_admins_renewal_is_stuck(bot, proof_id):
+    notice = await sync_to_async(_renewal_stuck_notice)(proof_id)
+    if notice is None:
+        return
+    chat_ids, text = notice
+    for chat_id in chat_ids:
+        try:
+            await bot.send_message(chat_id=chat_id, text=text)
+        except Exception:
+            logger.exception("Could not tell admins about stuck renewal %s", proof_id)
+
+
 async def _apply_due_renewals(bot):
     for proof_id in await sync_to_async(_queued_renewal_ids)():
         try:
@@ -234,6 +269,8 @@ async def _apply_due_renewals(bot):
                     logger.exception("Could not tell the customer that renewal %s started", proof_id)
         except asyncio.CancelledError:
             raise
+        except RenewalClientMissing:
+            await _tell_admins_renewal_is_stuck(bot, proof_id)
         except Exception:
             logger.exception("Applying queued renewal %s failed; retrying next tick", proof_id)
 
