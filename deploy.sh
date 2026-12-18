@@ -12,3 +12,4 @@ git pull --ff-only origin main
 docker compose up -d --build --wait --wait-timeout 350 \
     spacedigital_vpn_django spacedigital_vpn_telegram_bot
 docker compose ps spacedigital_vpn_django spacedigital_vpn_telegram_bot
+sh ssl-renewal.sh

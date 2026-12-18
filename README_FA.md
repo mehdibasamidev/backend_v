@@ -201,6 +201,10 @@ KAVENEGAR_API_KEY=
 KAVENEGAR_OTP_TEMPLATE=
 GOOGLE_CLIENT_ID=
 
+# SSL خودکار (Certbot + HAProxy): دامنه‌های هر گواهی با کاما، و چند گواهی با نقطه‌ویرگول
+SSL_DOMAINS=
+SSL_CERT_EMAIL=
+
 # برای غیرفعال‌کردن bypass OTP در production هر دو را خالی بگذارید
 TEST_OTP_PHONE_NUMBER=
 TEST_OTP_CODE=
@@ -270,36 +274,28 @@ TEST_OTP_CODE=
 - backendهای Django و MinIO به‌ترتیب باید 127.0.0.1:8000 و
   127.0.0.1:9000 باقی بمانند.
 
-برای صدور اولین گواهی، HAProxy باید متوقف باشد تا Certbot پورت 80 را بگیرد:
+روی سرور جدید، متغیر `SSL_DOMAINS` (و به‌صورت اختیاری `SSL_CERT_EMAIL`) را در
+فایل `.env` تنظیم کنید — برای نمونه:
 
-~~~bash
-sudo systemctl stop haproxy
-sudo certbot certonly --standalone +  -d api.example.com -d minio.example.com +  --email you@example.com --agree-tos --no-eff-email
-sudo install -d -m 700 /etc/haproxy/certs
-sudo sh -c 'cat /etc/letsencrypt/live/api.example.com/fullchain.pem /etc/letsencrypt/live/api.example.com/privkey.pem > /etc/haproxy/certs/bodyremix.pem'
-sudo chmod 600 /etc/haproxy/certs/bodyremix.pem
+~~~dotenv
+SSL_DOMAINS=api.example.com,minio.example.com
+SSL_CERT_EMAIL=you@example.com
 ~~~
 
-فایل پیکربندی را نصب، اعتبارسنجی و سرویس را فعال کنید:
+سپس فایل پیکربندی HAProxy را کپی کرده و `ssl-renewal.sh` (یا `sh deploy.sh`) را
+اجرا کنید. این اسکریپت در صورت نبودن `certbot` آن را روی اوبونتو/دبیان نصب
+می‌کند، گواهی‌های اولیهٔ موجودنبوده را می‌گیرد، فایل‌های `/etc/haproxy/certs/*.pem`
+را می‌سازد (`spacedigital.pem` و `bodyremix.pem` برای سرور فعلی، و `<cert-name>.pem`
+برای دامنه‌های دیگر)، هوک‌های `pre`، `deploy` و `post` را از پوشهٔ `certbot-hooks/`
+نصب می‌کند، `certbot.timer` را فعال می‌کند و پس از معتبر بودن کانفیگ، HAProxy را
+اجرا می‌کند:
 
 ~~~bash
 sudo cp /srv/vpn-backend/haproxy.conf /etc/haproxy/haproxy.cfg
-sudo haproxy -c -f /etc/haproxy/haproxy.cfg
-sudo systemctl enable --now haproxy
-~~~
-
-برای renew خودکار گواهی، hook زیر را ایجاد کنید. این hook پس از تمدید، فایل
-PEM را بازسازی و HAProxy را reload می‌کند:
-
-~~~bash
-sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-haproxy.sh > /dev/null <<'EOF'
-#!/bin/sh
-cat /etc/letsencrypt/live/api.example.com/fullchain.pem /etc/letsencrypt/live/api.example.com/privkey.pem > /etc/haproxy/certs/bodyremix.pem
-chmod 600 /etc/haproxy/certs/bodyremix.pem
-systemctl reload haproxy
-EOF
-sudo chmod 700 /etc/letsencrypt/renewal-hooks/deploy/reload-haproxy.sh
-sudo certbot renew --dry-run
+sudo systemctl enable haproxy
+cd /srv/vpn-backend
+sh ssl-renewal.sh
+sh ssl-renewal.sh --dry-run
 ~~~
 
 بهتر است کنسول MinIO را public نکنید. در زمان نیاز با SSH tunnel به آن وصل
@@ -407,7 +403,9 @@ sh deploy.sh
 `main` را به‌صورت fast-forward می‌گیرد و Django و بات را build و اجرا می‌کند.
 Django قبل از بازکردن پورت ۸۰۰۰ migrationها را اجرا می‌کند و Compose بات
 را بعد از آماده‌شدن Django راه می‌اندازد. برای استفاده از این ترتیب، هر
-دو سرویس را با هم منتشر کنید.
+دو سرویس را با هم منتشر کنید. همچنین در انتها `ssl-renewal.sh` را اجرا می‌کند تا گواهی‌های صادرنشدهٔ داخل
+`SSL_DOMAINS` را بگیرد و هوک‌های تمدید خودکار Certbot و `certbot.timer` همیشه
+همگام بمانند.
 
 برای بکاپ جداگانهٔ PostgreSQL، روی دستگاه مطمئن با
 `age-keygen -o vpn-backup-key.txt` کلید بسازید و فایل کلید خصوصی را همان‌جا

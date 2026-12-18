@@ -192,6 +192,11 @@ KAVENEGAR_API_KEY=
 KAVENEGAR_OTP_TEMPLATE=
 GOOGLE_CLIENT_ID=
 
+# Automatic SSL (Certbot + HAProxy): comma-separated domains per cert,
+# semicolon-separated for multiple certs
+SSL_DOMAINS=
+SSL_CERT_EMAIL=
+
 # Leave both blank to disable the reviewer OTP bypass in production
 TEST_OTP_PHONE_NUMBER=
 TEST_OTP_CODE=
@@ -245,38 +250,27 @@ Edit haproxy.conf before installation:
   elsewhere.
 - Keep Django at 127.0.0.1:8000 and MinIO at 127.0.0.1:9000.
 
-Obtain the initial certificate. HAProxy must be stopped while Certbot
-standalone owns port 80:
+On a fresh server, set `SSL_DOMAINS` (and optionally `SSL_CERT_EMAIL`) in `.env`
+— for example:
 
-~~~bash
-sudo systemctl stop haproxy
-sudo certbot certonly --standalone \
-  -d api.example.com -d minio.example.com \
-  --email you@example.com --agree-tos --no-eff-email
-sudo install -d -m 700 /etc/haproxy/certs
-sudo sh -c 'cat /etc/letsencrypt/live/api.example.com/fullchain.pem /etc/letsencrypt/live/api.example.com/privkey.pem > /etc/haproxy/certs/bodyremix.pem'
-sudo chmod 600 /etc/haproxy/certs/bodyremix.pem
+~~~dotenv
+SSL_DOMAINS=api.example.com,minio.example.com
+SSL_CERT_EMAIL=you@example.com
 ~~~
 
-Install, validate, and start HAProxy:
+Then install the HAProxy config and run `ssl-renewal.sh` (or `sh deploy.sh`).
+It installs `certbot` on Ubuntu/Debian if missing, obtains any missing initial
+certificates, builds `/etc/haproxy/certs/*.pem` (`spacedigital.pem` and
+`bodyremix.pem` for the existing server, or `<cert-name>.pem` for other
+domains), installs the `pre`, `deploy`, and `post` hooks from `certbot-hooks/`,
+enables `certbot.timer`, and starts HAProxy once the config is valid:
 
 ~~~bash
 sudo cp /srv/vpn-backend/haproxy.conf /etc/haproxy/haproxy.cfg
-sudo haproxy -c -f /etc/haproxy/haproxy.cfg
-sudo systemctl enable --now haproxy
-~~~
-
-Make certificate renewals rebuild the PEM file and reload HAProxy:
-
-~~~bash
-sudo tee /etc/letsencrypt/renewal-hooks/deploy/reload-haproxy.sh > /dev/null <<'EOF'
-#!/bin/sh
-cat /etc/letsencrypt/live/api.example.com/fullchain.pem /etc/letsencrypt/live/api.example.com/privkey.pem > /etc/haproxy/certs/bodyremix.pem
-chmod 600 /etc/haproxy/certs/bodyremix.pem
-systemctl reload haproxy
-EOF
-sudo chmod 700 /etc/letsencrypt/renewal-hooks/deploy/reload-haproxy.sh
-sudo certbot renew --dry-run
+sudo systemctl enable haproxy
+cd /srv/vpn-backend
+sh ssl-renewal.sh
+sh ssl-renewal.sh --dry-run
 ~~~
 
 Avoid exposing the MinIO console publicly. Use an SSH tunnel when needed:
@@ -383,7 +377,9 @@ Pull once to install the script on an existing server. The script pulls
 `main` using fast-forward only, rebuilds Django and the bot, and waits for
 them to start. Django's startup script runs migrations before opening port
 8000. Compose waits for Django to become healthy before starting the bot.
-Deploy both services together to use this startup order.
+Deploy both services together to use this startup order. It also runs `ssl-renewal.sh` at the end to issue any missing certificates
+declared in `SSL_DOMAINS` and keep the Certbot renewal hooks and
+`certbot.timer` in sync.
 
 To back up the PostgreSQL database separately, generate an age key on a
 trusted machine with `age-keygen -o vpn-backup-key.txt`. Keep the private key
