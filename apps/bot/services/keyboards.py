@@ -16,6 +16,8 @@ DAY_STEP = 5
 USER_STEP = 1
 
 
+GIFT_BUTTON = "🎁 دریافت هدیه"
+GIFT_MENU_ROW = (("gifts", GIFT_BUTTON, "menu:gifts", "primary"),)
 REFERRAL_BUTTON = "👥 معرفی به دوستان"
 # Existing persistent keyboards may still include the reward amount.
 REFERRAL_BUTTON_PATTERN = rf"\A{re.escape(REFERRAL_BUTTON)}(?: \(دریافت [۰-۹٬٫]+(?: تومان|٪ تخفیف)\))?\Z"
@@ -32,20 +34,24 @@ MENU_ROWS = (
 )
 
 
-def main_menu_keyboard():
+def _main_rows(has_gifts):
+    return (MENU_ROWS[0], GIFT_MENU_ROW, *MENU_ROWS[1:]) if has_gifts else MENU_ROWS
+
+
+def main_menu_keyboard(*, has_gifts=False):
     return InlineKeyboardMarkup([
         [InlineKeyboardButton(label, callback_data=callback, api_kwargs={"style": style} if style else None)
          for _, label, callback, style in row]
-        for row in MENU_ROWS
+        for row in _main_rows(has_gifts)
     ])
 
 
-def main_reply_keyboard():
+def main_reply_keyboard(*, has_gifts=False):
     return ReplyKeyboardMarkup(
         [
             [KeyboardButton(label, api_kwargs={"style": style} if style else None)
              for _, label, _, style in row]
-            for row in MENU_ROWS
+            for row in _main_rows(has_gifts)
         ],
         resize_keyboard=True,
         is_persistent=True,
@@ -83,12 +89,21 @@ def plans_list_keyboard():
     return InlineKeyboardMarkup(buttons)
 
 
+def gift_list_keyboard(plans):
+    buttons = [
+        [InlineKeyboardButton(plan.name, callback_data=f"plan:view:{plan.pk}")]
+        for plan in plans
+    ]
+    buttons.append([InlineKeyboardButton("⬅️ برگشت", callback_data="menu:main")])
+    return InlineKeyboardMarkup(buttons)
+
+
 def plan_detail_keyboard(plan_id, *, is_gift=False, available=True):
     buttons = []
     if available:
         label = "🎁 دریافت هدیه" if is_gift else "✅ خرید این پلن"
         buttons.append([InlineKeyboardButton(label, callback_data=f"plan:buy:{plan_id}")])
-    buttons.append([InlineKeyboardButton("⬅️ برگشت", callback_data="menu:plans")])
+    buttons.append([InlineKeyboardButton("⬅️ برگشت", callback_data="menu:gifts" if is_gift else "menu:plans")])
     return InlineKeyboardMarkup(buttons)
 
 

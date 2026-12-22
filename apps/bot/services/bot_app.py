@@ -2,7 +2,7 @@ import asyncio
 import logging
 
 from django.conf import settings
-from telegram import BotCommand, BotCommandScopeAllPrivateChats
+from telegram import BotCommand, BotCommandScopeAllPrivateChats, Update
 from telegram.error import TelegramError
 from telegram.ext import (
     Application,
@@ -10,6 +10,7 @@ from telegram.ext import (
     CommandHandler,
     CallbackQueryHandler,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -25,7 +26,8 @@ from apps.bot.handlers import (
     wallet,
 )
 from apps.bot.services.bot_settings import arecord_running_bot
-from apps.bot.services.keyboards import MENU_ROWS, REFERRAL_BUTTON_PATTERN
+from apps.bot.services.keyboards import GIFT_MENU_ROW, MENU_ROWS, REFERRAL_BUTTON_PATTERN
+from apps.bot.services.menu import refresh_gift_menu
 from apps.bot.services.polling_health import PollingRequest
 
 
@@ -135,8 +137,9 @@ def build_application(*, for_polling: bool = False) -> Application:
         "mycode": referral.my_referral_code,
         "mysubs": subscriptions.list_subscriptions,
         "wallet": wallet.show_wallet,
+        "gifts": plans.show_gift_list,
     }
-    for row in MENU_ROWS:
+    for row in (*MENU_ROWS, GIFT_MENU_ROW):
         for command, label, _, _ in row:
             handler = menu_handlers[command]
             application.add_handler(CommandHandler(command, handler, filters=filters.ChatType.PRIVATE))
@@ -172,6 +175,10 @@ def build_application(*, for_polling: bool = False) -> Application:
     # ------------------------------------------------------------------
     # Plans
     # ------------------------------------------------------------------
+
+    application.add_handler(
+        CallbackQueryHandler(plans.show_gift_list, pattern=r"^menu:gifts$")
+    )
 
     application.add_handler(
         CallbackQueryHandler(
@@ -301,6 +308,8 @@ def build_application(*, for_polling: bool = False) -> Application:
             pattern=r"^review:(approve|reject):",
         )
     )
+
+    application.add_handler(TypeHandler(Update, refresh_gift_menu), group=1)
 
     return application
 

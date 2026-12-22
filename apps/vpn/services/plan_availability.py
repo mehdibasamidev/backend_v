@@ -47,3 +47,12 @@ def check_plan_available(plan, user):
     reason = plan_unavailable_reason(plan, user)
     if reason:
         raise BadRequestException(MESSAGES[reason])
+
+
+def eligible_gift_plans(user):
+    if user is None or not user.is_active:
+        return []
+    return [
+        plan for plan in available_plans().filter(is_gift=True)
+        if plan_unavailable_reason(plan, user) is None
+    ]

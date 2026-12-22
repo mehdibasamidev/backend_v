@@ -2,7 +2,7 @@ import uuid
 
 from apps.bot.handlers.payment import purchase_wallet_preview, show_payment_offer
 from apps.bot.handlers.gifts import submit_gift
-from apps.vpn.services.plan_availability import MESSAGES, plan_unavailable_reason
+from apps.vpn.services.plan_availability import MESSAGES, eligible_gift_plans, plan_unavailable_reason
 from apps.vpn.models import GiftRedemption, SubscriptionStatusChoices
 from asgiref.sync import sync_to_async
 from telegram import Update
@@ -10,7 +10,8 @@ from telegram.ext import ContextTypes
 from apps.bot.services.formatting import fa_price, duration_label
 from apps.vpn.models import VpnPlan
 from apps.bot.services.registration import get_or_create_telegram_user
-from apps.bot.services.keyboards import plans_list_keyboard, plan_detail_keyboard
+from apps.bot.services.keyboards import gift_list_keyboard, plans_list_keyboard, plan_detail_keyboard
+from apps.bot.services.menu import inline_menu_for
 
 
 async def show_plan_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -53,6 +54,13 @@ async def show_plan_detail(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("این پلن دیگه موجود نیست.")
         return
 
+    text = _plan_detail_text(plan, wallet_preview, reason)
+    await query.edit_message_text(text, reply_markup=plan_detail_keyboard(
+        plan.id, is_gift=plan.is_gift, available=reason is None,
+    ))
+
+
+def _plan_detail_text(plan, wallet_preview="", reason=None):
     users_text = "بدون محدودیت" if plan.max_concurrent_users == 0 else str(plan.max_concurrent_users)
     volume_text = "نامحدود" if plan.volume_gb == 0 else f"{plan.volume_gb} گیگ"
     text = (
@@ -66,9 +74,36 @@ async def show_plan_detail(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text = text.replace(f"قیمت: {fa_price(plan.price)}", "🎁 رایگان")
     if reason:
         text += f"\n\n{MESSAGES[reason]}"
-    await query.edit_message_text(text, reply_markup=plan_detail_keyboard(
-        plan.id, is_gift=plan.is_gift, available=reason is None,
-    ))
+    return text
+
+
+async def show_gift_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    if query:
+        await query.answer()
+
+    def _get():
+        profile = get_or_create_telegram_user(update.effective_user)
+        return None if profile is None else eligible_gift_plans(profile.user)
+
+    plans = await sync_to_async(_get)()
+    if plans is None:
+        text = "برای دریافت هدیه اول باید ثبت‌نام کنی. دستور /start رو بزن."
+        keyboard = None
+    elif not plans:
+        text = "🎁 فعلاً هدیه قابل دریافت نداری."
+        keyboard = await inline_menu_for(update.effective_user.id)
+    elif len(plans) == 1:
+        plan = plans[0]
+        text = _plan_detail_text(plan)
+        keyboard = plan_detail_keyboard(plan.pk, is_gift=True)
+    else:
+        text = "🎁 هدیه مورد نظرت رو انتخاب کن:"
+        keyboard = gift_list_keyboard(plans)
+    if query:
+        await query.edit_message_text(text, reply_markup=keyboard)
+    else:
+        await update.message.reply_text(text, reply_markup=keyboard)
 
 
 async def buy_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -93,6 +128,12 @@ async def buy_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except VpnPlan.DoesNotExist:
             return None
         if plan.is_gift:
+            reason = plan_unavailable_reason(plan, profile.user)
+            if reason and not GiftRedemption.objects.filter(
+                plan_key=plan.pk, user_id=profile.user_id, activated_at__isnull=True,
+                subscription__status=SubscriptionStatusChoices.PENDING_APPROVAL,
+            ).exists():
+                return reason
             # A repeated callback on the same message carries the same idempotency token.
             token = uuid.uuid5(uuid.NAMESPACE_URL, f"gift:{profile.telegram_user_id}:{query.message.message_id}:{plan.id}")
             action = f"gift:{plan.id}:{token}"

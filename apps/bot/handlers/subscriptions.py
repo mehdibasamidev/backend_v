@@ -15,7 +15,8 @@ from apps.bot.services.formatting import (
     service_label,
     service_name,
 )
-from apps.bot.services.keyboards import main_menu_keyboard, subscriptions_keyboard
+from apps.bot.services.keyboards import subscriptions_keyboard
+from apps.bot.services.menu import inline_menu_for
 from apps.bot.services.registration import get_or_create_telegram_user
 from apps.vpn.models import PaymentProof, SubscriptionStatusChoices, UserVpnSubscription
 from apps.vpn.services.checkout import (
@@ -92,7 +93,7 @@ async def list_subscriptions(update: Update, context: ContextTypes.DEFAULT_TYPE,
             "♻️ سرویسی که می‌خوای تمدید کنی انتخاب کن:"
             if eligible else "فعلاً سرویس قابل تمدید نداری."
         )
-        keyboard = subscriptions_keyboard(eligible, show_refresh=False) if eligible else main_menu_keyboard()
+        keyboard = subscriptions_keyboard(eligible, show_refresh=False) if eligible else await inline_menu_for(update.effective_user.id)
         if update.callback_query:
             await update.callback_query.edit_message_text(text, reply_markup=keyboard)
         else:
@@ -101,7 +102,7 @@ async def list_subscriptions(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if not subs:
         text = "فعلاً سرویس فعالی نداری."
-        keyboard = main_menu_keyboard()
+        keyboard = await inline_menu_for(update.effective_user.id)
         if update.callback_query:
             await update.callback_query.edit_message_text(
                 text, reply_markup=keyboard,
@@ -184,7 +185,7 @@ async def start_renewal(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except RenewalUnavailable as exc:
         await query.edit_message_text(
             f"⚠️ {RENEWAL_UNAVAILABLE_FA.get(exc.reason, exc.message)}",
-            reply_markup=main_menu_keyboard(),
+            reply_markup=await inline_menu_for(update.effective_user.id),
         )
         return
     except Exception:
@@ -192,7 +193,7 @@ async def start_renewal(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # carry someone else's or an invalid id - never show a traceback.
         await query.edit_message_text(
             "⚠️ سرویس پیدا نشد یا فعلاً قابل تمدید نیست.",
-            reply_markup=main_menu_keyboard(),
+            reply_markup=await inline_menu_for(update.effective_user.id),
         )
         return
 

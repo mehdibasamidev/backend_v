@@ -110,6 +110,7 @@ class VpnPlan(models.Model):
     is_active = models.BooleanField(default=True)
     is_featured = models.BooleanField(default=False)
     is_gift = models.BooleanField(default=False)
+    announce_gift = models.BooleanField(default=False, help_text="Notify eligible Telegram users once the gift becomes available.")
     gift_code = models.CharField(max_length=80, blank=True)
     max_purchases_per_user = models.PositiveIntegerField(default=0, help_text="0 = unlimited; gifts require a limit.")
     max_purchases_total = models.PositiveIntegerField(default=0, help_text="0 = unlimited.")
@@ -145,8 +146,11 @@ class VpnPlan(models.Model):
                 errors["max_purchases_per_user"] = "Set a per-user limit for gift plans."
             if not self.duration_days and not self.volume_gb:
                 errors["duration_days"] = "A gift must have a time or volume limit."
-        elif self.gift_code.strip():
-            errors["gift_code"] = "A gift code requires a gift plan."
+        else:
+            if self.gift_code.strip():
+                errors["gift_code"] = "A gift code requires a gift plan."
+            if self.announce_gift:
+                errors["announce_gift"] = "Gift announcements require a gift plan."
         if self.available_from and self.available_until and self.available_from >= self.available_until:
             errors["available_until"] = "The end must be after the start."
         if errors:

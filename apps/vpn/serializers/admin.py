@@ -72,7 +72,7 @@ class AdminVpnPlanSerializer(serializers.ModelSerializer):
             "volume_gb", "duration_days", "max_concurrent_users",
             "price", "is_active", "is_featured", "order",
             "inbound_group", "inbound_group_name",
-            "is_gift", "gift_code", "max_purchases_per_user", "max_purchases_total",
+            "is_gift", "gift_code", "announce_gift", "max_purchases_per_user", "max_purchases_total",
             "available_from", "available_until", "received_count",
             "created_at", "updated_at",
         ]

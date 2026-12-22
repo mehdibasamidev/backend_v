@@ -36,6 +36,7 @@ class TelegramProfile(models.Model):
     # proof, or "awaiting_referral_code" during a gated signup.
     # Blank means "not waiting for anything in particular".
     awaiting_action = models.CharField(max_length=100, blank=True)
+    gift_menu_visible = models.BooleanField(default=False)
 
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -260,6 +261,9 @@ class TelegramBotSettings(models.Model):
 
 class TelegramBroadcast(models.Model):
     id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    # Keep the campaign identifier even when the plan is deleted, so old
+    # queued deliveries cannot turn into ordinary broadcasts.
+    gift_plan_key = models.UUIDField(null=True, blank=True, unique=True)
     message = models.TextField(max_length=4000)
     created_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True)
     created_at = models.DateTimeField(auto_now_add=True)

@@ -85,7 +85,7 @@ class InboundGroupAdmin(admin.ModelAdmin):
 class VpnPlanAdmin(admin.ModelAdmin):
     list_display = (
         "name", "volume_gb", "duration_days", "max_concurrent_users", "price",
-        "inbound_group", "is_gift", "received_count", "is_active", "order",
+        "inbound_group", "is_gift", "announce_gift", "received_count", "is_active", "order",
     )
     list_editable = ("is_active", "order")
     list_filter = ("is_active", "is_gift", "inbound_group")

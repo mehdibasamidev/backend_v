@@ -3,7 +3,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 from urllib.parse import urlencode
 from apps.bot.services.formatting import fa_decimal_amount
-from apps.bot.services.keyboards import main_menu_keyboard, main_reply_keyboard
+from apps.bot.services.menu import reply_main_menu
 from apps.bot.services.registration import (
     get_or_create_telegram_user,
     needs_referral_code,
@@ -58,9 +58,9 @@ async def try_handle_referral_code(
         )
         return True
 
-    await update.message.reply_text(
-        "✅ خوش اومدی! حسابت ساخته شد.",
-        reply_markup=main_reply_keyboard() if update.effective_chat.type == "private" else main_menu_keyboard(),
+    await reply_main_menu(
+        update.message, update.effective_user.id, "✅ خوش اومدی! حسابت ساخته شد.",
+        private=update.effective_chat.type == "private",
     )
     return True
 
