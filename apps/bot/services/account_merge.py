@@ -44,7 +44,7 @@ from django.utils import timezone
 from apps.bot.models import TelegramProfile
 from apps.referral.models import CheckoutRewardUse, Referral, ReferralCode, ReferralReward
 from apps.referral.services.rewards import lock_reward_users
-from apps.vpn.models import UserVpnSubscription
+from apps.vpn.models import GiftRedemption, UserVpnSubscription
 from config.utils.exceptions import BadRequestException
 
 logger = logging.getLogger("apps")
@@ -105,6 +105,8 @@ def merge_bot_account_into(source, target):
     moved = UserVpnSubscription.objects.filter(user=source).update(
         user=target, updated_at=now,
     )
+
+    GiftRedemption.objects.filter(user=source).update(user=target)
 
     # Credit for people the source invited. A redemption where the target
     # itself was the one invited stays put: moving it would record the

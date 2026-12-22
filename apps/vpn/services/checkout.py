@@ -12,6 +12,7 @@ from apps.vpn.models import (
     PlanSourceChoices,
     SubscriptionStatusChoices,
 )
+from apps.vpn.services.plan_availability import check_plan_available
 from apps.vpn.services.pricing import (
     RenewalUnavailable,
     calculate_custom_plan_price,
@@ -22,12 +23,13 @@ from apps.vpn.services.xui_client import XuiApiException, XuiClientNotFound
 from config.utils.exceptions import BadRequestException
 
 
-def purchase_plan_and_price(*, plan_id=None, volume_gb=None, duration_days=None, max_concurrent_users=None):
+def purchase_plan_and_price(*, plan_id=None, volume_gb=None, duration_days=None, max_concurrent_users=None, user=None, lock=False):
     if plan_id:
         try:
-            plan = VpnPlan.objects.get(id=plan_id, is_active=True)
+            plan = (VpnPlan.objects.select_for_update() if lock else VpnPlan.objects).get(id=plan_id, is_active=True)
         except VpnPlan.DoesNotExist as exc:
             raise BadRequestException("Selected plan was not found or is no longer available") from exc
+        check_plan_available(plan, user)
         return plan, plan.price
     return None, calculate_custom_plan_price(
         volume_gb=volume_gb, duration_days=duration_days, max_concurrent_users=max_concurrent_users,
@@ -64,6 +66,8 @@ def create_paid_order(
     Returns (subscription, payment_proof).
     """
     using_reward = reward_kind != RewardKind.DISABLED
+    if plan_id and not using_reward and not any(account.is_active for account in lock_reward_users(user.pk)):
+        raise BadRequestException("Sign in again before purchasing.")
     if using_reward:
         if (
             reward_kind not in (RewardKind.WALLET, RewardKind.DISCOUNT)
@@ -80,8 +84,10 @@ def create_paid_order(
 
     plan, price = purchase_plan_and_price(
         plan_id=plan_id, volume_gb=volume_gb, duration_days=duration_days,
-        max_concurrent_users=max_concurrent_users,
+        max_concurrent_users=max_concurrent_users, user=user, lock=True,
     )
+    if plan and plan.is_gift:
+        raise BadRequestException("این پلن هدیه است. از گزینه دریافت هدیه استفاده کنید.")
     wallet_amount = discount_amount = ZERO
     discount = None
     if using_reward:
@@ -209,6 +215,8 @@ def current_period_used_up(subscription):
 
 
 def _check_renewable(subscription):
+    if subscription.is_gift or (subscription.plan and subscription.plan.is_gift):
+        raise RenewalUnavailable("gift_not_renewable", "Gift services cannot be renewed.")
     if subscription.panel_client_missing_at:
         raise RenewalUnavailable("service_removed", "This service was removed from the panel.")
     if subscription.is_hidden:
@@ -236,6 +244,8 @@ def ensure_renewal_client(*, user, subscription_id):
     subscription = UserVpnSubscription.objects.filter(pk=subscription_id, user=user).first()
     if subscription is None:
         raise BadRequestException("Subscription not found")
+    if subscription.is_gift or (subscription.plan and subscription.plan.is_gift):
+        raise RenewalUnavailable("gift_not_renewable", "Gift services cannot be renewed.")
     if subscription.panel_client_missing_at:
         raise RenewalUnavailable("service_removed", "This service was removed from the panel.")
     if not subscription.xui_client_email or subscription.is_hidden:

@@ -1,4 +1,9 @@
+import uuid
+
 from apps.bot.handlers.payment import purchase_wallet_preview, show_payment_offer
+from apps.bot.handlers.gifts import submit_gift
+from apps.vpn.services.plan_availability import MESSAGES, plan_unavailable_reason
+from apps.vpn.models import GiftRedemption, SubscriptionStatusChoices
 from asgiref.sync import sync_to_async
 from telegram import Update
 from telegram.ext import ContextTypes
@@ -31,10 +36,19 @@ async def show_plan_detail(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     def _get():
         plan = VpnPlan.objects.get(id=plan_id, is_active=True)
-        return plan, purchase_wallet_preview(update.effective_user.id, plan.price)
+        profile = get_or_create_telegram_user(update.effective_user)
+        user = profile.user if profile else None
+        reason = plan_unavailable_reason(plan, user)
+        if plan.is_gift and user and GiftRedemption.objects.filter(
+            plan_key=plan.pk, user=user, activated_at__isnull=True,
+            subscription__status=SubscriptionStatusChoices.PENDING_APPROVAL,
+        ).exists():
+            reason = None
+        preview = "" if plan.is_gift else purchase_wallet_preview(update.effective_user.id, plan.price)
+        return plan, preview, reason
 
     try:
-        plan, wallet_preview = await sync_to_async(_get)()
+        plan, wallet_preview, reason = await sync_to_async(_get)()
     except VpnPlan.DoesNotExist:
         await query.edit_message_text("این پلن دیگه موجود نیست.")
         return
@@ -48,7 +62,13 @@ async def show_plan_detail(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"کاربر همزمان: {users_text}\n"
         f"قیمت: {fa_price(plan.price)}{wallet_preview}"
     )
-    await query.edit_message_text(text, reply_markup=plan_detail_keyboard(plan.id))
+    if plan.is_gift:
+        text = text.replace(f"قیمت: {fa_price(plan.price)}", "🎁 رایگان")
+    if reason:
+        text += f"\n\n{MESSAGES[reason]}"
+    await query.edit_message_text(text, reply_markup=plan_detail_keyboard(
+        plan.id, is_gift=plan.is_gift, available=reason is None,
+    ))
 
 
 async def buy_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -72,8 +92,17 @@ async def buy_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
             plan = VpnPlan.objects.get(id=plan_id, is_active=True)
         except VpnPlan.DoesNotExist:
             return None
+        if plan.is_gift:
+            # A repeated callback on the same message carries the same idempotency token.
+            token = uuid.uuid5(uuid.NAMESPACE_URL, f"gift:{profile.telegram_user_id}:{query.message.message_id}:{plan.id}")
+            action = f"gift:{plan.id}:{token}"
+            profile.set_awaiting_action(action)
+            return plan, profile, token
+        reason = plan_unavailable_reason(plan, profile.user)
+        if reason:
+            return reason
         profile.set_awaiting_action(f"checkout:fixed:{plan.id}")
-        return plan
+        return plan, profile, None
 
     plan = await sync_to_async(_prepare)()
     # A sentinel rather than None: "not registered" and "plan withdrawn"
@@ -85,4 +114,14 @@ async def buy_plan(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text("این پلن دیگه موجود نیست.")
         return
 
+    if isinstance(plan, str):
+        await query.edit_message_text(MESSAGES[plan])
+        return
+    plan, profile, token = plan
+    if plan.is_gift:
+        if plan.gift_code.strip():
+            await query.edit_message_text("🎁 برای دریافت هدیه، کد را ارسال کن.")
+        else:
+            await submit_gift(query.message, profile, plan.id, token)
+        return
     await show_payment_offer(update, context, plan.price, f"📦 {plan.name}", automatic_wallet=True)

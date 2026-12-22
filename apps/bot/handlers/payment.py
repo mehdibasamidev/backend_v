@@ -10,12 +10,13 @@ from apps.bot.models import TelegramProfile
 from apps.bot.services.formatting import activation_message, fa_decimal_amount, fa_price
 from apps.referral.models import RewardKind
 from apps.referral.services.rewards import wallet_balance
-from apps.vpn.models import PaymentProofSourceChoices
+from apps.vpn.models import PaymentProofSourceChoices, VpnPlan
 from config.utils.exceptions import AppException
 from apps.vpn.services.ai_receipt import analyze_payment_receipt
 from apps.vpn.services.checkout import create_paid_order, create_renewal_order
 from apps.vpn.services.provisional import auto_apply
 from apps.bot.handlers.referral import try_handle_referral_code
+from apps.bot.handlers.gifts import submit_gift
 from apps.bot.services.proof_notifier import notify_admins_of_proof
 from apps.bot.services.registration import get_or_create_telegram_user
 
@@ -61,7 +62,16 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if profile is None:
             return None, None
         action = profile.awaiting_action or ""
+        if action.startswith("gift:"):
+            return profile, {"kind": "gift", "action": action}
         order = _parse_awaiting(action.split(":", 2)[2] if action.startswith("wallet:") else action)
+        # A user may have opened the Yalda checkout before the upgrade.
+        # Their next text is the campaign code, even if the saved state used to ask for a receipt.
+        if order and order.get("plan_id") and VpnPlan.objects.filter(pk=order["plan_id"], is_gift=True).exists():
+            token = uuid.uuid5(uuid.NAMESPACE_URL, f"gift-legacy:{profile.telegram_user_id}:{update.message.message_id}:{order['plan_id']}")
+            action = f"gift:{order['plan_id']}:{token}"
+            profile.set_awaiting_action(action)
+            return profile, {"kind": "gift", "action": action}
         return profile, order
 
     profile, order = await sync_to_async(_load_state)()
@@ -71,6 +81,14 @@ async def receive_receipt(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if order is None:
         return  # not checking out right now - ignore
+
+    if order["kind"] == "gift":
+        if not update.message.text:
+            await update.message.reply_text("لطفاً کد هدیه را به صورت متن بفرست.")
+            return
+        _, plan_id, request_id = order["action"].split(":")
+        await submit_gift(update.message, profile, plan_id, uuid.UUID(request_id), update.message.text)
+        return
 
     receipt_text = ""
     file_id = None

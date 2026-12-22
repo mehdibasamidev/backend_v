@@ -9,7 +9,8 @@ from drf_yasg.utils import swagger_auto_schema
 
 from apps.referral.models import RewardKind
 from apps.referral.services.rewards import quote_checkout_rewards
-from apps.vpn.models import PaymentProofSourceChoices
+from apps.vpn.models import PaymentProofSourceChoices, VpnPlan
+from apps.vpn.services.gifts import claim_gift
 from apps.vpn.serializers.subscriptions import UserVpnSubscriptionSerializer
 from apps.vpn.services.ai_receipt import analyze_payment_receipt
 from apps.vpn.services.provisional import auto_apply
@@ -62,6 +63,7 @@ class CheckoutSerializer(PurchaseSelectionSerializer):
     expected_price = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, min_value=0)
     expected_amount = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, min_value=0)
     request_id = serializers.UUIDField(required=False)
+    gift_code = serializers.CharField(required=False, allow_blank=True, max_length=80)
 
 
 class CheckoutQuoteView(APIView):
@@ -74,7 +76,12 @@ class CheckoutQuoteView(APIView):
         serializer = PurchaseSelectionSerializer(data=request.data)
         if not serializer.is_valid():
             return BadRequestResponse(errors=serializer.errors)
-        _, price = purchase_plan_and_price(**serializer.validated_data)
+        plan_id = serializer.validated_data.get("plan_id")
+        plan = VpnPlan.objects.filter(pk=plan_id, is_gift=True).first() if plan_id else None
+        if plan:
+            price = plan.price
+        else:
+            _, price = purchase_plan_and_price(**serializer.validated_data, user=request.user)
         wallet_amount, discount, discount_amount = quote_checkout_rewards(request.user, price)
         return SuccessResponse(data={
             "request_id": str(uuid.uuid4()),
@@ -110,6 +117,19 @@ class CheckoutView(APIView):
         data = serializer.validated_data
 
         try:
+            if data.get("plan_id") and VpnPlan.objects.filter(pk=data["plan_id"], is_gift=True).exists():
+                if data.get("receipt_image") or data.get("receipt_text") or (data.get("expected_price") or 0) > 0:
+                    return BadRequestResponse(message="این پلن هدیه است. لطفاً صفحه دریافت هدیه را دوباره باز کنید.")
+                if not data.get("request_id"):
+                    return BadRequestResponse(message="Please refresh the gift offer.")
+                subscription = claim_gift(
+                    user=request.user, plan_id=data["plan_id"], code=data.get("gift_code", ""),
+                    request_id=data["request_id"],
+                )
+                return SuccessResponse(
+                    data=UserVpnSubscriptionSerializer(subscription, context={"request": request}).data,
+                    message="Gift claimed.",
+                )
             subscription, proof = create_paid_order(
                 user=request.user,
                 plan_id=data.get("plan_id"),

@@ -31,6 +31,8 @@ from apps.vpn.services.provisioning import (
     mark_panel_client_missing,
 )
 from apps.vpn.services.review import RenewalClientMissing, apply_queued_renewal
+from apps.vpn.services.gifts import activate_gift, gift_finished, retire_gift
+from apps.bot.handlers.gifts import gift_activation_payload
 from apps.vpn.services.xui_client import XuiClientNotFound
 
 logger = logging.getLogger("apps")
@@ -54,7 +56,7 @@ def _active_subscriptions():
     close_old_connections()
     return list(
         UserVpnSubscription.objects.filter(
-            hidden_at__isnull=True, panel_client_missing_at__isnull=True,
+            hidden_at__isnull=True, panel_client_missing_at__isnull=True, is_gift=False,
         ).filter(
             Q(status=SubscriptionStatusChoices.ACTIVE)
             | (
@@ -195,7 +197,7 @@ def _queued_renewal_ids():
             kind=PaymentProofKindChoices.RENEWAL, is_approved=True, applied_at__isnull=True,
             # A service whose client is gone can never be renewed; its paid
             # proof waits for the admins instead of being retried every tick.
-            subscription__panel_client_missing_at__isnull=True,
+            subscription__panel_client_missing_at__isnull=True, subscription__is_gift=False,
         )
         .order_by("reviewed_at")
         .values_list("id", flat=True)
@@ -329,6 +331,67 @@ async def _sweep(bot):
     ))
 
 
+def _gift_ids():
+    now = timezone.now()
+    return list(UserVpnSubscription.objects.filter(is_gift=True).filter(
+        Q(status=SubscriptionStatusChoices.PENDING_APPROVAL, updated_at__lte=now - timedelta(seconds=60))
+        | Q(status__in=[SubscriptionStatusChoices.EXPIRED, SubscriptionStatusChoices.CANCELLED, SubscriptionStatusChoices.REJECTED])
+        | Q(status=SubscriptionStatusChoices.ACTIVE, expires_at__lte=now)
+        | Q(status=SubscriptionStatusChoices.ACTIVE, last_synced_at__isnull=True)
+        | Q(status=SubscriptionStatusChoices.ACTIVE, last_synced_at__lte=now - timedelta(seconds=_interval_seconds()))
+    ).values_list("id", flat=True))
+
+
+def _maintain_gift(subscription_id):
+    close_old_connections()
+    subscription = UserVpnSubscription.objects.filter(pk=subscription_id, is_gift=True).first()
+    if subscription is None:
+        return None
+    if subscription.status == SubscriptionStatusChoices.PENDING_APPROVAL:
+        subscription, activated = activate_gift(subscription_id)
+        if activated:
+            profile = getattr(subscription.user, "telegram_profile", None)
+            if profile:
+                text, keyboard = gift_activation_payload(subscription)
+                return profile.telegram_user_id, text, keyboard
+        return None
+    if gift_finished(subscription):
+        retire_gift(subscription_id, missing=bool(subscription.panel_client_missing_at))
+        return None
+    if subscription.xui_client_email:
+        try:
+            traffic = fetch_client_traffic(subscription.xui_client_email)
+        except XuiClientNotFound:
+            retire_gift(subscription_id, missing=True)
+            return None
+        # A dashboard request could have retired the same subscription during the network call.
+        with transaction.atomic():
+            current = UserVpnSubscription.objects.select_for_update().filter(pk=subscription_id).first()
+            if current is None:
+                return None
+            apply_traffic_to_subscription(current, traffic)
+            if gift_finished(current):
+                retire_gift(subscription_id)
+    return None
+
+
+async def _maintain_gifts(bot):
+    ids = await sync_to_async(_gift_ids)()
+    semaphore = asyncio.Semaphore(_workers())
+
+    async def one(subscription_id):
+        async with semaphore:
+            try:
+                result = await sync_to_async(_maintain_gift, thread_sensitive=False)(subscription_id)
+                if result:
+                    chat_id, text, keyboard = result
+                    await bot.send_message(chat_id=chat_id, text=text, reply_markup=keyboard, disable_web_page_preview=True)
+            except Exception:
+                logger.exception("Gift maintenance failed for %s", subscription_id)
+
+    await asyncio.gather(*(one(subscription_id) for subscription_id in ids))
+
+
 async def run_subscription_monitor(bot):
     """
     Every minute: start queued renewals whose period has run out.
@@ -341,6 +404,7 @@ async def run_subscription_monitor(bot):
     while True:
         try:
             await _apply_due_renewals(bot)
+            await _maintain_gifts(bot)
             if last_sweep is None or loop.time() - last_sweep >= interval:
                 last_sweep = loop.time()
                 await _sweep(bot)

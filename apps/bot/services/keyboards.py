@@ -7,7 +7,7 @@ from telegram import (
     ReplyKeyboardMarkup,
 )
 from apps.bot.services.formatting import fa_price, rtl_line, service_label
-from apps.vpn.models import VpnPlan
+from apps.vpn.services.plan_availability import available_plans
 # Step sizes for the custom-plan +/- steppers. GB uses the step configured in
 # VpnPricingConfig (gb_step); days/users don't have a configurable step yet,
 # so these are simple constants - bump them here (or add day_step/user_step
@@ -72,19 +72,24 @@ def subscriptions_keyboard(subscriptions, *, show_refresh=True):
 
 def plans_list_keyboard():
     buttons = [
-        [InlineKeyboardButton(f"{plan.name} - {fa_price(plan.price)}", callback_data=f"plan:view:{plan.id}")]
-        for plan in VpnPlan.objects.filter(is_active=True)
+        [InlineKeyboardButton(
+            f"{plan.name} - " + ("🎁 رایگان" if plan.is_gift else fa_price(plan.price)),
+            callback_data=f"plan:view:{plan.id}",
+        )]
+        for plan in available_plans()
     ]
     buttons.append([InlineKeyboardButton("🧩 پلن سفارشی", callback_data="custom:start")])
     buttons.append([InlineKeyboardButton("⬅️ برگشت", callback_data="menu:main")])
     return InlineKeyboardMarkup(buttons)
 
 
-def plan_detail_keyboard(plan_id):
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("✅ خرید این پلن", callback_data=f"plan:buy:{plan_id}")],
-        [InlineKeyboardButton("⬅️ برگشت", callback_data="menu:plans")],
-    ])
+def plan_detail_keyboard(plan_id, *, is_gift=False, available=True):
+    buttons = []
+    if available:
+        label = "🎁 دریافت هدیه" if is_gift else "✅ خرید این پلن"
+        buttons.append([InlineKeyboardButton(label, callback_data=f"plan:buy:{plan_id}")])
+    buttons.append([InlineKeyboardButton("⬅️ برگشت", callback_data="menu:plans")])
+    return InlineKeyboardMarkup(buttons)
 
 
 def _encode(gb, days, users):

@@ -91,3 +91,113 @@ class UnlimitedPlanDurationTests(SimpleTestCase):
                 else:
                     self.assertEqual((subscription.expires_at - subscription.started_at).days, 30)
                     self.assertGreater(expiry, 0)
+
+
+class GiftPlanTests(TestCase):
+    def setUp(self):
+        from django.contrib.auth import get_user_model
+        from apps.vpn.models import VpnPlan
+
+        self.user = get_user_model().objects.create(username="gift-customer")
+        self.plan = VpnPlan.objects.create(
+            name="Gift", price=0, duration_days=4, volume_gb=10,
+            is_gift=True, max_purchases_per_user=1, gift_code="یلدا",
+        )
+
+    def test_claim_limit_survives_expiry_and_removal(self):
+        import uuid
+
+        from apps.vpn.models import GiftRedemption, SubscriptionStatusChoices, UserVpnSubscription
+        from apps.vpn.services.gifts import reserve_gift, retire_gift
+        from apps.vpn.services.checkout import create_paid_order, renewal_info
+        from config.utils.exceptions import BadRequestException
+
+        with self.assertRaises(BadRequestException):
+            reserve_gift(user=self.user, plan_id=self.plan.pk, code="wrong", request_id=uuid.uuid4())
+        token = uuid.uuid4()
+        subscription_id = reserve_gift(user=self.user, plan_id=self.plan.pk, code="يلدا", request_id=token)
+        self.assertEqual(reserve_gift(user=self.user, plan_id=self.plan.pk, code="یلدا", request_id=token), subscription_id)
+        subscription = UserVpnSubscription.objects.get(pk=subscription_id)
+        self.assertFalse(renewal_info(subscription)["available"])
+        self.assertFalse(subscription.payment_proofs.exists())
+        UserVpnSubscription.objects.filter(pk=subscription_id).update(status=SubscriptionStatusChoices.EXPIRED)
+        self.assertTrue(retire_gift(subscription_id))
+        self.assertFalse(UserVpnSubscription.objects.filter(pk=subscription_id).exists())
+        self.assertIsNone(GiftRedemption.objects.get(pk=token).subscription_id)
+        with self.assertRaises(BadRequestException):
+            reserve_gift(user=self.user, plan_id=self.plan.pk, code="یلدا", request_id=uuid.uuid4())
+        with self.assertRaises(BadRequestException):
+            create_paid_order(self.user, plan_id=self.plan.pk, receipt_text="یلدا")
+
+    def test_no_code_and_global_limit(self):
+        import uuid
+
+        from django.contrib.auth import get_user_model
+        from apps.vpn.services.gifts import reserve_gift
+        from config.utils.exceptions import BadRequestException
+
+        self.plan.gift_code = ""
+        self.plan.max_purchases_total = 1
+        self.plan.save()
+        reserve_gift(user=self.user, plan_id=self.plan.pk, code="", request_id=uuid.uuid4())
+        other = get_user_model().objects.create(username="other-gift-customer")
+        with self.assertRaises(BadRequestException):
+            reserve_gift(user=other, plan_id=self.plan.pk, code="", request_id=uuid.uuid4())
+
+    def test_legacy_zero_value_orders_are_counted_without_recreation(self):
+        import uuid
+        from django.utils import timezone
+
+        from apps.vpn.models import GiftRedemption, PaymentProof, UserVpnSubscription
+        from apps.vpn.services.gifts import import_legacy_gifts, reserve_gift
+        from config.utils.exceptions import BadRequestException
+
+        subscription = UserVpnSubscription.objects.create(
+            user=self.user, plan=self.plan, source="fixed", status="active",
+            price=0, volume_gb=10, duration_days=4, max_concurrent_users=0,
+            started_at=timezone.now(), subscription_link="https://example.test/sub",
+        )
+        PaymentProof.objects.create(subscription=subscription, amount=0, receipt_text="یلدا")
+        import_legacy_gifts(self.plan)
+        import_legacy_gifts(self.plan)
+        subscription.refresh_from_db()
+        self.assertTrue(subscription.is_gift)
+        self.assertEqual(subscription.subscription_link, "https://example.test/sub")
+        self.assertEqual(GiftRedemption.objects.filter(plan_key=self.plan.pk, user=self.user).count(), 1)
+        self.assertTrue(subscription.payment_proofs.get().is_approved)
+        with self.assertRaises(BadRequestException):
+            reserve_gift(user=self.user, plan_id=self.plan.pk, code="یلدا", request_id=uuid.uuid4())
+
+    def test_activation_retries_the_same_panel_client_after_timeout(self):
+        import uuid
+
+        import requests
+        from django.utils import timezone
+
+        from apps.vpn.models import GiftRedemption, UserVpnSubscription
+        from apps.vpn.services.gifts import activate_gift, reserve_gift
+        from apps.vpn.services.xui_client import XuiClientNotFound
+
+        subscription_id = reserve_gift(user=self.user, plan_id=self.plan.pk, code="یلدا", request_id=uuid.uuid4())
+        panel = Mock()
+        panel.get_client.side_effect = XuiClientNotFound("missing")
+        panel.add_client.side_effect = requests.Timeout("answer lost")
+        with patch("apps.vpn.services.gifts.generate_xui_client_email", return_value="gift-customer-1234"), patch(
+            "apps.vpn.services.gifts.ThreeXUiClient", return_value=panel,
+        ), patch("apps.vpn.services.provisioning.ThreeXUiClient", return_value=panel), patch(
+            "apps.vpn.services.provisioning.resolve_inbound_ids", return_value=[1],
+        ):
+            with self.assertLogs("apps", level="ERROR"):
+                subscription, activated = activate_gift(subscription_id)
+            self.assertFalse(activated)
+            self.assertEqual(subscription.xui_client_email, "gift-customer-1234")
+            expiry = panel.add_client.call_args.kwargs["expiry_time_ms"]
+            panel.get_client.side_effect = None
+            panel.get_client.return_value = {"client": {"uuid": "uuid", "subId": "sub", "expiryTime": expiry}}
+            subscription, activated = activate_gift(subscription_id)
+        self.assertTrue(activated)
+        panel.add_client.assert_called_once()
+        self.assertEqual(subscription.status, "active")
+        self.assertIsNotNone(GiftRedemption.objects.get(subscription=subscription).activated_at)
+        self.assertEqual(UserVpnSubscription.objects.filter(pk=subscription_id).count(), 1)
+        self.assertGreater(subscription.expires_at, timezone.now())

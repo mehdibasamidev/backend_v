@@ -4,7 +4,8 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.parsers import JSONParser
 from drf_yasg.utils import swagger_auto_schema
 
-from apps.vpn.models import VpnPlan, VpnPricingConfig
+from apps.vpn.models import VpnPricingConfig
+from apps.vpn.services.plan_availability import available_plans
 from apps.vpn.serializers.vpn_plans import (
     VpnPlanSerializer,
     CustomPlanOptionsSerializer,
@@ -27,9 +28,9 @@ class VpnPlanListView(APIView):
         )},
     )
     def get(self, request):
-        plans = VpnPlan.objects.filter(is_active=True)
+        plans = available_plans()
         return SuccessResponse(
-            data=VpnPlanSerializer(plans, many=True).data,
+            data=VpnPlanSerializer(plans, many=True, context={"user": request.user}).data,
             message="Plans retrieved successfully",
         )
 

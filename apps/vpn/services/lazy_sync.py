@@ -5,6 +5,7 @@ from django.conf import settings
 from django.utils import timezone
 
 from apps.vpn.models import SubscriptionStatusChoices
+from apps.vpn.services.gifts import gift_finished, retire_gift
 from apps.vpn.services.provisioning import (
     apply_traffic_to_subscription,
     fetch_client_traffic,
@@ -56,12 +57,12 @@ def lazy_sync(subscriptions, *, force=False):
     Updates each service and returns the entries still visible to the customer.
     """
     if not subscriptions or (not force and not _is_enabled()):
-        return [s for s in subscriptions if not s.is_hidden]
+        return [s for s in subscriptions if not s.is_hidden and not gift_finished(s)]
 
     max_age = _max_age_seconds()
     stale = [s for s in subscriptions if _needs_sync(s, max_age, force=force)]
     if not stale:
-        return [s for s in subscriptions if not s.is_hidden]
+        return [s for s in subscriptions if not s.is_hidden and not gift_finished(s)]
 
     max_workers = min(len(stale), getattr(settings, "VPN_LAZY_SYNC_WORKERS", 5))
     results = {}
@@ -90,16 +91,26 @@ def lazy_sync(subscriptions, *, force=False):
 
     for subscription in stale:
         if subscription.id in missing_from_panel:
-            mark_panel_client_missing(subscription)
+            if subscription.is_gift:
+                try:
+                    retire_gift(subscription.id, missing=True)
+                    subscription.hidden_at = timezone.now()
+                except Exception:
+                    logger.exception("Could not remove missing gift %s", subscription.id)
+            else:
+                mark_panel_client_missing(subscription)
             continue
         traffic = results.get(subscription.id)
         if not traffic:
             continue
         try:
             apply_traffic_to_subscription(subscription, traffic)
+            if gift_finished(subscription):
+                retire_gift(subscription.id)
+                subscription.hidden_at = timezone.now()
         except Exception as exc:
             logger.warning(
                 "Could not apply synced traffic for %s: %s", subscription.id, exc
             )
 
-    return [s for s in subscriptions if not s.is_hidden]
+    return [s for s in subscriptions if not s.is_hidden and not gift_finished(s)]

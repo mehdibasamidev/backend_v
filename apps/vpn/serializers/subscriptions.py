@@ -53,7 +53,7 @@ class UserVpnSubscriptionSerializer(serializers.ModelSerializer):
     class Meta:
         model = UserVpnSubscription
         fields = [
-            "id", "label", "source", "plan_name", "status",
+            "id", "label", "source", "plan_name", "status", "is_gift",
             "volume_gb", "duration_days", "max_concurrent_users",
             "remaining_days", "remaining_volume_gb",
             "is_unlimited_volume", "is_unlimited_users", "is_expired",
@@ -70,6 +70,8 @@ class UserVpnSubscriptionSerializer(serializers.ModelSerializer):
         return round(obj.used_traffic_bytes / (1024 ** 3), 2)
 
     def get_payment_status(self, obj):
+        if obj.is_gift:
+            return "approved"
         proof = obj.latest_payment_proof
         if not proof:
             return "not_submitted"
@@ -80,7 +82,7 @@ class UserVpnSubscriptionSerializer(serializers.ModelSerializer):
         return "pending_review"
 
     def get_has_pending_payment(self, obj):
-        return obj.payment_proofs.filter(is_approved__isnull=True).exists()
+        return not obj.is_gift and obj.payment_proofs.filter(is_approved__isnull=True).exists()
 
     def get_renewal(self, obj):
         """

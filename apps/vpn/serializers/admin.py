@@ -1,4 +1,10 @@
+from copy import copy
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
 from rest_framework import serializers
+from apps.vpn.services.gifts import import_legacy_gifts
+from apps.vpn.services.plan_availability import plan_orders
 
 from apps.vpn.models import (
     InboundGroup,
@@ -26,6 +32,39 @@ class AdminVpnPlanSerializer(serializers.ModelSerializer):
         source="inbound_group.name", read_only=True, allow_null=True,
     )
 
+    volume_gb = serializers.IntegerField(min_value=0)
+    duration_days = serializers.IntegerField(min_value=0)
+    max_concurrent_users = serializers.IntegerField(min_value=0, required=False)
+    max_purchases_per_user = serializers.IntegerField(min_value=0, required=False)
+    max_purchases_total = serializers.IntegerField(min_value=0, required=False)
+    received_count = serializers.SerializerMethodField()
+
+    def get_received_count(self, obj):
+        return plan_orders(obj).values("user_id").distinct().count()
+
+    def validate(self, attrs):
+        plan = copy(self.instance) if self.instance else VpnPlan()
+        for key, value in attrs.items():
+            setattr(plan, key, value)
+        if plan.is_gift and not plan.max_purchases_per_user and "max_purchases_per_user" not in attrs:
+            plan.max_purchases_per_user = attrs["max_purchases_per_user"] = 1
+        if self.instance and self.instance.is_gift and not plan.is_gift:
+            raise serializers.ValidationError({"is_gift": "Create a separate paid plan instead."})
+        try:
+            plan.clean()
+        except ValidationError as exc:
+            raise serializers.ValidationError(exc.message_dict) from exc
+        return attrs
+
+    @transaction.atomic
+    def update(self, instance, validated_data):
+        instance = VpnPlan.objects.select_for_update().get(pk=instance.pk)
+        was_gift = instance.is_gift
+        plan = super().update(instance, validated_data)
+        if plan.is_gift and not was_gift:
+            import_legacy_gifts(plan)
+        return plan
+
     class Meta:
         model = VpnPlan
         fields = [
@@ -33,6 +72,8 @@ class AdminVpnPlanSerializer(serializers.ModelSerializer):
             "volume_gb", "duration_days", "max_concurrent_users",
             "price", "is_active", "is_featured", "order",
             "inbound_group", "inbound_group_name",
+            "is_gift", "gift_code", "max_purchases_per_user", "max_purchases_total",
+            "available_from", "available_until", "received_count",
             "created_at", "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]

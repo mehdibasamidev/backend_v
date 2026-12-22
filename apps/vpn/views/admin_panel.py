@@ -1,3 +1,4 @@
+from django.db import transaction
 from django.db.models import Q
 from drf_yasg import openapi
 from drf_yasg.utils import swagger_auto_schema
@@ -105,8 +106,9 @@ class AdminPlanDetailView(APIView):
             data=serializer.data, message="Plan updated successfully"
         )
 
+    @transaction.atomic
     def delete(self, request, plan_id):
-        plan = self._get_plan(plan_id)
+        plan = VpnPlan.objects.select_for_update().filter(pk=plan_id).first()
         if not plan:
             return NotFoundResponse(message="Plan not found")
 
@@ -273,7 +275,7 @@ class AdminPaymentProofListView(APIView):
 
         status_filter = request.GET.get("status", "pending")
         if status_filter == "pending":
-            proofs = proofs.filter(is_approved__isnull=True)
+            proofs = proofs.filter(is_approved__isnull=True, subscription__is_gift=False)
         elif status_filter == "approved":
             proofs = proofs.filter(is_approved=True)
         elif status_filter == "rejected":
@@ -308,7 +310,7 @@ class AdminPendingCountView(APIView):
         return SuccessResponse(
             data={
                 "pending_proofs": PaymentProof.objects.filter(
-                    is_approved__isnull=True
+                    is_approved__isnull=True, subscription__is_gift=False
                 ).count(),
             },
             message="Counts retrieved successfully",

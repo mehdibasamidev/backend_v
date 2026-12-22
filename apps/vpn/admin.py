@@ -1,7 +1,9 @@
 from django.contrib import admin, messages
+from django.db import transaction
 from django.db.models import Count
 
 from apps.vpn.models import (
+    GiftRedemption,
     InboundGroup,
     VpnPlan,
     VpnPricingConfig,
@@ -11,6 +13,8 @@ from apps.vpn.models import (
     XuiInbound,
 )
 from apps.vpn.services.inbounds import make_default_group
+from apps.vpn.services.gifts import import_legacy_gifts
+from apps.vpn.services.plan_availability import plan_orders
 from apps.vpn.services.review import approve_payment_proof, reject_payment_proof
 from config.utils.exceptions import AppException
 
@@ -81,12 +85,51 @@ class InboundGroupAdmin(admin.ModelAdmin):
 class VpnPlanAdmin(admin.ModelAdmin):
     list_display = (
         "name", "volume_gb", "duration_days", "max_concurrent_users", "price",
-        "inbound_group", "is_active", "order",
+        "inbound_group", "is_gift", "received_count", "is_active", "order",
     )
     list_editable = ("is_active", "order")
-    list_filter = ("is_active", "inbound_group")
+    list_filter = ("is_active", "is_gift", "inbound_group")
     list_select_related = ("inbound_group",)
     search_fields = ("name",)
+    readonly_fields = ("received_count",)
+
+    @admin.display(description="Recipients")
+    def received_count(self, obj):
+        return plan_orders(obj).values("user_id").distinct().count() if obj.pk else 0
+
+    def get_readonly_fields(self, request, obj=None):
+        return self.readonly_fields + (("is_gift",) if obj and obj.is_gift else ())
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        actions.pop("delete_selected", None)
+        return actions
+
+    def has_delete_permission(self, request, obj=None):
+        if obj and obj.is_gift and obj.subscriptions.exists():
+            return False
+        return super().has_delete_permission(request, obj)
+
+    @transaction.atomic
+    def save_model(self, request, obj, form, change):
+        old = VpnPlan.objects.select_for_update().filter(pk=obj.pk).first() if change else None
+        super().save_model(request, obj, form, change)
+        if obj.is_gift and (old is None or not old.is_gift):
+            import_legacy_gifts(obj)
+
+
+@admin.register(GiftRedemption)
+class GiftRedemptionAdmin(admin.ModelAdmin):
+    list_display = ("user", "plan_name", "created_at", "activated_at", "subscription")
+    list_filter = ("plan_key",)
+    search_fields = ("user__username", "user__email", "user__full_name", "plan_name")
+    readonly_fields = ("user", "plan_key", "plan_name", "created_at", "activated_at", "subscription")
+
+    def has_add_permission(self, request):
+        return False
+
+    def has_delete_permission(self, request, obj=None):
+        return False
 
 
 @admin.register(VpnPricingConfig)
@@ -136,9 +179,19 @@ class UserVpnSubscriptionAdmin(admin.ModelAdmin):
     readonly_fields = (
         "xui_client_uuid", "xui_client_subid", "xui_client_email", "xui_inbound_ids",
         "subscription_link", "panel_client_missing_at", "used_traffic_bytes", "last_synced_at",
-        "started_at", "expires_at",
+        "started_at", "expires_at", "is_gift",
     )
     inlines = [PaymentProofInline]
+
+    def get_actions(self, request):
+        actions = super().get_actions(request)
+        actions.pop("delete_selected", None)
+        return actions
+
+    def has_delete_permission(self, request, obj=None):
+        if obj and obj.is_gift:
+            return False
+        return super().has_delete_permission(request, obj)
 
     def remaining_days_display(self, obj):
         return obj.remaining_days

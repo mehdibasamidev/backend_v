@@ -32,7 +32,7 @@ def _lock_pending_proof(proof):
     pending = PaymentProof.objects.select_related("subscription").select_for_update(of=("self",)).filter(
         pk=proof.pk, is_approved__isnull=True,
     ).first()
-    if pending is None:
+    if pending is None or pending.subscription.is_gift:
         raise BadRequestException("This payment has already been reviewed or removed.")
     return pending
 

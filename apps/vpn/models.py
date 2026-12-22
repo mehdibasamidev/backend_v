@@ -4,6 +4,7 @@ import uuid
 from decimal import Decimal
 
 from django.conf import settings
+from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import Q
 from django.utils import timezone
@@ -108,6 +109,12 @@ class VpnPlan(models.Model):
     price = models.DecimalField(max_digits=12, decimal_places=2)
     is_active = models.BooleanField(default=True)
     is_featured = models.BooleanField(default=False)
+    is_gift = models.BooleanField(default=False)
+    gift_code = models.CharField(max_length=80, blank=True)
+    max_purchases_per_user = models.PositiveIntegerField(default=0, help_text="0 = unlimited; gifts require a limit.")
+    max_purchases_total = models.PositiveIntegerField(default=0, help_text="0 = unlimited.")
+    available_from = models.DateTimeField(null=True, blank=True)
+    available_until = models.DateTimeField(null=True, blank=True)
     order = models.PositiveIntegerField(default=0, help_text="Display order")
     inbound_group = models.ForeignKey(
         InboundGroup,
@@ -125,6 +132,25 @@ class VpnPlan(models.Model):
 
     def __str__(self):
         return f"{self.name} ({self.volume_gb}GB/{self.duration_days}d)"
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        if self.price is not None and self.price < 0:
+            errors["price"] = "Price must be non-negative."
+        if self.is_gift:
+            if self.price != 0:
+                errors["price"] = "Gift plans must be free."
+            if not self.max_purchases_per_user:
+                errors["max_purchases_per_user"] = "Set a per-user limit for gift plans."
+            if not self.duration_days and not self.volume_gb:
+                errors["duration_days"] = "A gift must have a time or volume limit."
+        elif self.gift_code.strip():
+            errors["gift_code"] = "A gift code requires a gift plan."
+        if self.available_from and self.available_until and self.available_from >= self.available_until:
+            errors["available_until"] = "The end must be after the start."
+        if errors:
+            raise ValidationError(errors)
 
     @property
     def is_unlimited_volume(self):
@@ -254,6 +280,8 @@ class UserVpnSubscription(models.Model):
         related_name="subscriptions",
     )
 
+    is_gift = models.BooleanField(default=False, editable=False)
+
     # Snapshot values copied at purchase time, so later plan/price edits
     # never affect subscriptions that were already purchased.
     volume_gb = models.PositiveIntegerField()
@@ -379,6 +407,23 @@ class UserVpnSubscription(models.Model):
         if self.expires_at and timezone.now() > self.expires_at:
             return True
         return False
+
+
+class GiftRedemption(models.Model):
+    """Retain eligibility history after the temporary service is deleted."""
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE, related_name="gift_redemptions")
+    # Keep the campaign identity even after an admin deletes its plan.
+    plan_key = models.UUIDField(db_index=True)
+    plan_name = models.CharField(max_length=100)
+    subscription = models.OneToOneField(
+        UserVpnSubscription, on_delete=models.SET_NULL, null=True, blank=True, related_name="gift_redemption",
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+    activated_at = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        indexes = [models.Index(fields=["plan_key", "user"], name="vpn_gift_plan_user_idx")]
 
 
 def payment_proof_upload_to(instance, filename):

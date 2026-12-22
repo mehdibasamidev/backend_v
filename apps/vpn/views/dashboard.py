@@ -9,6 +9,7 @@ from drf_yasg.utils import swagger_auto_schema
 from apps.vpn.models import UserVpnSubscription
 from apps.vpn.serializers.subscriptions import UserVpnSubscriptionSerializer
 from apps.vpn.services.lazy_sync import lazy_sync
+from apps.vpn.services.gifts import retire_gift
 from apps.vpn.services.provisioning import mark_panel_client_missing
 from apps.vpn.services.xui_client import ThreeXUiClient, XuiApiException, XuiClientNotFound
 from config.utils.custom_serializers import create_response_serializer
@@ -91,6 +92,14 @@ class HideSubscriptionView(APIView):
             )
         except UserVpnSubscription.DoesNotExist:
             return NotFoundResponse(message="Subscription not found")
+
+        if subscription.is_gift:
+            try:
+                if retire_gift(subscription.pk, missing=bool(subscription.panel_client_missing_at)):
+                    return SuccessResponse(message="Gift removed.")
+            except (requests.RequestException, XuiApiException, ValueError):
+                return BadRequestResponse(message="Could not remove the gift. Please try again.")
+            return BadRequestResponse(message="The gift is still active.")
 
         if subscription.is_hidden:
             return SuccessResponse(message="Already removed from your list")

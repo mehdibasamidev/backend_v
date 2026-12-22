@@ -98,7 +98,7 @@ def _base_name_for(user):
     return fallback
 
 
-def generate_xui_client_email(user, panel_client=None):
+def generate_xui_client_email(user, panel_client=None, *, strict=False):
     """
     Builds a panel client label like "mehdi_bs-x7k2" or "tg5839201-x7k2".
 
@@ -126,7 +126,13 @@ def generate_xui_client_email(user, panel_client=None):
                 existing = panel_client.get_client(candidate)
                 if existing and existing.get("client"):
                     continue
+                if strict:
+                    raise AppException("Unexpected client lookup response.")
+            except XuiClientNotFound:
+                pass
             except Exception as exc:
+                if strict:
+                    raise
                 # A 404 here is the normal "not found" case for most panel
                 # builds; anything else we log and accept, since the DB
                 # constraint is the real guard.
@@ -161,7 +167,7 @@ def _capped_volume_gb(volume_gb, cap):
     return min(volume_gb, cap)
 
 
-def activate_subscription(subscription, *, days_cap=0, gb_cap=0):
+def activate_subscription(subscription, *, days_cap=0, gb_cap=0, resume_existing=False):
     """
     Creates the client on the 3x-ui panel (attached to every inbound of the
     plan's group at once), then fetches the server-generated uuid/subId so
@@ -193,18 +199,33 @@ def activate_subscription(subscription, *, days_cap=0, gb_cap=0):
         subscription.user, panel_client=client
     )
 
-    client.add_client(
-        email=client_email,
-        total_gb=total_gb_bytes,
-        expiry_time_ms=expiry_time_ms,
-        inbound_ids=inbound_ids,
-        limit_ip=limit_ip,
-    )
-
-    # uuid/subId are generated server-side - fetch them now that the
-    # client exists.
-    details = client.get_client(client_email)
+    details = None
+    if resume_existing:
+        try:
+            details = client.get_client(client_email)
+        except XuiClientNotFound:
+            pass
+    if details is None:
+        client.add_client(
+            email=client_email,
+            total_gb=total_gb_bytes,
+            expiry_time_ms=expiry_time_ms,
+            inbound_ids=inbound_ids,
+            limit_ip=limit_ip,
+        )
+        details = client.get_client(client_email)
     xui_client = details.get("client", {})
+    if resume_existing:
+        if not xui_client.get("subId"):
+            raise AppException("The panel did not return a subscription ID.")
+        # On retry the original client may already be running; retain its actual expiry.
+        expiry_ms = xui_client.get("expiryTime", expiry_time_ms)
+        if expiry_ms:
+            expires_at = datetime.fromtimestamp(expiry_ms / 1000, tz=dt_timezone.utc)
+            now = expires_at - timedelta(days=days) if days else now
+        else:
+            expires_at = None
+        inbound_ids = details.get("inboundIds") or inbound_ids
 
     subscription.xui_client_email = client_email
     subscription.xui_client_uuid = xui_client.get("uuid", "")
@@ -528,7 +549,10 @@ def apply_traffic_to_subscription(subscription, traffic):
     # --- derive status from the freshly synced numbers ---
     if subscription.expires_at and timezone.now() > subscription.expires_at:
         subscription.status = SubscriptionStatusChoices.EXPIRED
-    elif not subscription.is_unlimited_volume and subscription.remaining_volume_gb <= 0:
+    elif not subscription.is_unlimited_volume and (
+        (subscription.used_traffic_bytes >= (subscription.total_traffic_bytes or subscription.volume_gb * _GB))
+        if subscription.is_gift else subscription.remaining_volume_gb <= 0
+    ):
         subscription.status = SubscriptionStatusChoices.EXPIRED
     elif (
         subscription.status == SubscriptionStatusChoices.EXPIRED

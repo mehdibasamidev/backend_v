@@ -2,18 +2,28 @@ from rest_framework import serializers
 
 from apps.vpn.models import VpnPlan, VpnPricingConfig
 from apps.vpn.services.pricing import calculate_custom_plan_price
+from apps.vpn.services.plan_availability import plan_unavailable_reason
 
 
 class VpnPlanSerializer(serializers.ModelSerializer):
     is_unlimited_volume = serializers.BooleanField(read_only=True)
     is_unlimited_users = serializers.BooleanField(read_only=True)
+    requires_gift_code = serializers.SerializerMethodField()
+    unavailable_reason = serializers.SerializerMethodField()
+
+    def get_requires_gift_code(self, obj):
+        return obj.is_gift and bool(obj.gift_code.strip())
+
+    def get_unavailable_reason(self, obj):
+        return plan_unavailable_reason(obj, self.context.get("user"))
 
     class Meta:
         model = VpnPlan
         fields = [
             "id", "name", "description", "volume_gb", "duration_days",
             "max_concurrent_users", "price", "is_featured",
-            "is_unlimited_volume", "is_unlimited_users",
+            "is_unlimited_volume", "is_unlimited_users", "is_gift",
+            "requires_gift_code", "unavailable_reason",
         ]
 
 

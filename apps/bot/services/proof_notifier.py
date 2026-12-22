@@ -153,7 +153,7 @@ def _load_announcement(proof_id):
     )
     # Reviewed already (in the app, between the poller listing it and now):
     # posting it would put live approve/reject buttons on a closed payment.
-    if proof is None or proof.admin_notified_at is not None or proof.is_approved is not None:
+    if proof is None or proof.subscription.is_gift or proof.admin_notified_at is not None or proof.is_approved is not None:
         return None
 
     subscription = proof.subscription
@@ -446,7 +446,7 @@ def _due_proof_ids(grace):
     cutoff = timezone.now() - timedelta(seconds=grace)
     return list(
         PaymentProof.objects.filter(
-            is_approved__isnull=True,
+            is_approved__isnull=True, subscription__is_gift=False,
             admin_notified_at__isnull=True,
             created_at__lte=cutoff,
         )
