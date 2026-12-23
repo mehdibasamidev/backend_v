@@ -1,6 +1,7 @@
 import uuid
 from django.db import models
 from django.conf import settings
+from django.core.exceptions import ValidationError
 
 
 class Room(models.Model):
@@ -83,3 +84,23 @@ class MessageDelivery(models.Model):
     class Meta:
 
         unique_together = ("message", "user")
+
+
+class SupportSettings(models.Model):
+    """The selected support account and the previous legacy client target."""
+    id = models.PositiveSmallIntegerField(primary_key=True, default=1, editable=False)
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, on_delete=models.SET_NULL, null=True, blank=True,
+        limit_choices_to={"is_staff": True, "is_active": True},
+        related_name="+",
+    )
+    legacy_user_id = models.UUIDField(null=True, blank=True, editable=False)
+
+    class Meta:
+        verbose_name_plural = "Support settings"
+        constraints = [models.CheckConstraint(check=models.Q(id=1), name="single_support_settings")]
+
+    def clean(self):
+        super().clean()
+        if self.user and not (self.user.is_active and self.user.is_staff):
+            raise ValidationError({"user": "Select an active staff account."})

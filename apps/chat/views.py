@@ -4,8 +4,9 @@ from django.shortcuts import get_object_or_404
 from drf_yasg.utils import swagger_auto_schema
 
 from apps.chat.models import Message, MessageRead, Room, UserRoomStatus
-from apps.account.models import User
 from apps.chat.serializers import MessageSerializer, SearchUserSerializers
+from apps.chat.services import open_direct_room, resolve_chat_target, support_user
+from config.utils.exceptions import AppException
 from apps.account.serializers.profile import UserPresenceSerializer
 from config.utils.response import (
     SuccessResponse,
@@ -48,7 +49,7 @@ class ChatListView(APIView):
             statuses = UserRoomStatus.objects.select_related(
                 "room",
                 "last_read_message"
-            ).filter(user=request.user)
+            ).filter(user=request.user, room__participants=request.user)
 
             rooms = []
 
@@ -57,13 +58,15 @@ class ChatListView(APIView):
 
                 last_msg = room.messages.order_by("-timestamp").first()
 
+                other = None
+                other_user_data = None
                 if room.is_group:
-                    name = room.name
+                    name = room.name or "Group"
                 else:
                     other = room.participants.exclude(id=request.user.id).first()
 
                     other_user_data = UserPresenceSerializer(other).data if other else None
-                    name = other.username if other else "Unknown"
+                    name = (other.username or other.full_name or "Unknown") if other else "Unknown"
 
                 rooms.append({
                     "id": str(room.id),
@@ -104,57 +107,46 @@ class ChatListView(APIView):
             return ServerErrorResponse(errors=str(e))
 
 
+def _chat_ready(room, target):
+    return SuccessResponse(
+        data={
+            "room_id": str(room.id),
+            "room": {
+                "id": str(room.id),
+                "room_id": str(room.id),
+                "room_name": target.username or target.full_name or "Support",
+                "other_user": UserPresenceSerializer(target).data,
+            },
+        },
+        message="Chat ready",
+    )
+
+
 class StartChatView(APIView):
     permission_classes = [IsAuthenticated]
 
-    # swagger to get user id
-    @swagger_auto_schema(
-        operation_description="Step 3: Verify OTP and create account",
-        request_body=SearchUserSerializers,
-    )
+    @swagger_auto_schema(request_body=SearchUserSerializers)
+    def post(self, request):
+        serializer = SearchUserSerializers(data=request.data)
+        if not serializer.is_valid():
+            return BadRequestResponse(errors=serializer.errors)
+        try:
+            target = resolve_chat_target(serializer.validated_data["user_id"])
+            room, target = open_direct_room(request.user, target)
+            return _chat_ready(room, target)
+        except AppException as exc:
+            return BadRequestResponse(message=exc.message)
+
+
+class SupportChatView(APIView):
+    permission_classes = [IsAuthenticated]
+
     def post(self, request):
         try:
-            user = request.user
-            target_id = request.data.get("user_id")
-
-            if not target_id:
-                return BadRequestResponse(errors="user_id required")
-
-            target = get_object_or_404(User, id=target_id)
-
-            if target == user:
-                return BadRequestResponse(errors="Cannot chat with yourself")
-
-            # ✅ find existing DM
-            room = Room.objects.filter(
-                is_group=False,
-                participants=user
-            ).filter(
-                participants=target
-            ).first()
-
-            room_name = target.username
-            # ✅ create if not exists
-            if not room:
-                room = Room.objects.create(is_group=False)
-
-                room.participants.add(user, target)
-
-                UserRoomStatus.objects.get_or_create(user=user, room=room)
-                UserRoomStatus.objects.get_or_create(user=target, room=room)
-
-            return SuccessResponse(
-                data={"room_id": str(room.id), "room": {
-                        "id": str(room.id),
-                        "room_id": str(room.id),
-                        "room_name": room_name,
-                        "other_user": UserPresenceSerializer(target).data,
-                }},
-                message="Chat ready"
-            )
-
-        except Exception as e:
-            return ServerErrorResponse(errors=str(e))
+            room, target = open_direct_room(request.user, support_user())
+            return _chat_ready(room, target)
+        except AppException as exc:
+            return BadRequestResponse(message=exc.message)
 
 
 class CreateGlobalRoomView(APIView):
