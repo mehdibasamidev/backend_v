@@ -16,7 +16,7 @@ from apps.bot.models import TelegramBroadcast, TelegramProfile
 from apps.bot.services.bot_app import build_application
 from apps.bot.services.broadcast import _gift_delivery_payload, deliver_broadcasts, queue_due_gift_announcements
 from apps.bot.services.keyboards import GIFT_BUTTON, main_reply_keyboard
-from apps.bot.services.menu import _menu_state, refresh_gift_menu
+from apps.bot.services.menu import _menu_state, refresh_gift_menu, reply_main_menu
 from apps.vpn.models import GiftRedemption, VpnPlan
 from apps.vpn.services.plan_availability import eligible_gift_plans
 from apps.bot.services.polling_health import PollingRequest, wait_for_polling
@@ -127,6 +127,39 @@ class GiftAnnouncementTests(TestCase):
         queue_due_gift_announcements()
         self.assertFalse(TelegramBroadcast.objects.exists())
         self.assertFalse(_menu_state(101)[1])
+
+    def test_first_interaction_sends_toggleable_keyboard_once_and_retries_failure(self):
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=101, type="private"),
+            effective_user=SimpleNamespace(id=101),
+        )
+        send = AsyncMock(side_effect=[NetworkError("offline"), None])
+        context = SimpleNamespace(bot=SimpleNamespace(send_message=send))
+        async_to_sync(refresh_gift_menu)(update, context)
+        self.recipient.refresh_from_db()
+        self.assertFalse(self.recipient.reply_keyboard_sent)
+        async_to_sync(refresh_gift_menu)(update, context)
+        self.recipient.refresh_from_db()
+        self.assertTrue(self.recipient.reply_keyboard_sent)
+        keyboard = send.call_args.kwargs["reply_markup"]
+        self.assertIs(keyboard.is_persistent, False)
+        self.assertIs(keyboard.one_time_keyboard, False)
+        self.assertNotIn(GIFT_BUTTON, [button.text for row in keyboard.keyboard for button in row])
+        async_to_sync(refresh_gift_menu)(update, context)
+        self.assertEqual(send.await_count, 2)
+
+    def test_start_does_not_send_a_second_menu_and_pending_users_get_none(self):
+        message = SimpleNamespace(reply_text=AsyncMock())
+        async_to_sync(reply_main_menu)(message, 101, "Welcome")
+        send = AsyncMock()
+        context = SimpleNamespace(bot=SimpleNamespace(send_message=send))
+        for user_id in (101, 103, 104):
+            update = SimpleNamespace(
+                effective_chat=SimpleNamespace(id=user_id, type="private"),
+                effective_user=SimpleNamespace(id=user_id),
+            )
+            async_to_sync(refresh_gift_menu)(update, context)
+        send.assert_not_awaited()
 
     def test_delivery_has_claim_button_and_refresh_removes_used_gift(self):
         self.plan.available_from = None

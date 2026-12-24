@@ -54,7 +54,8 @@ def main_reply_keyboard(*, has_gifts=False):
             for row in _main_rows(has_gifts)
         ],
         resize_keyboard=True,
-        is_persistent=True,
+        is_persistent=False,
+        one_time_keyboard=False,
     )
 
 

@@ -36,6 +36,7 @@ class TelegramProfile(models.Model):
     # proof, or "awaiting_referral_code" during a gated signup.
     # Blank means "not waiting for anything in particular".
     awaiting_action = models.CharField(max_length=100, blank=True)
+    reply_keyboard_sent = models.BooleanField(default=False)
     gift_menu_visible = models.BooleanField(default=False)
 
     created_at = models.DateTimeField(auto_now_add=True)
