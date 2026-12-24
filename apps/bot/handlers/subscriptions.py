@@ -16,7 +16,7 @@ from apps.bot.services.formatting import (
     service_name,
 )
 from apps.bot.services.keyboards import subscriptions_keyboard
-from apps.bot.services.menu import inline_menu_for
+from apps.bot.services.menu import inline_menu_for, reply_main_menu
 from apps.bot.services.registration import get_or_create_telegram_user
 from apps.vpn.models import PaymentProof, SubscriptionStatusChoices, UserVpnSubscription
 from apps.vpn.services.checkout import (
@@ -88,25 +88,23 @@ async def list_subscriptions(update: Update, context: ContextTypes.DEFAULT_TYPE,
         return
 
     if renewal_only:
-        eligible = [subscription for subscription in subs if subscription.renewal["available"]]
-        text = (
-            "♻️ سرویسی که می‌خوای تمدید کنی انتخاب کن:"
-            if eligible else "فعلاً سرویس قابل تمدید نداری."
-        )
-        keyboard = subscriptions_keyboard(eligible, show_refresh=False) if eligible else await inline_menu_for(update.effective_user.id)
-        if update.callback_query:
-            await update.callback_query.edit_message_text(text, reply_markup=keyboard)
-        else:
-            await update.message.reply_text(text, reply_markup=keyboard)
-        return
+        subs = [sub for sub in subs if sub.renewal["available"]]
 
     if not subs:
-        text = "فعلاً سرویس فعالی نداری."
-        keyboard = await inline_menu_for(update.effective_user.id)
+        text = "فعلاً سرویس قابل تمدید نداری." if renewal_only else "فعلاً سرویس فعالی نداری."
         if update.callback_query:
             await update.callback_query.edit_message_text(
-                text, reply_markup=keyboard,
+                text, reply_markup=await inline_menu_for(update.effective_user.id),
             )
+        else:
+            await reply_main_menu(update.message, update.effective_user.id, text)
+        return
+
+    if renewal_only:
+        text = "♻️ سرویسی که می‌خوای تمدید کنی انتخاب کن:"
+        keyboard = subscriptions_keyboard(subs, show_refresh=False)
+        if update.callback_query:
+            await update.callback_query.edit_message_text(text, reply_markup=keyboard)
         else:
             await update.message.reply_text(text, reply_markup=keyboard)
         return

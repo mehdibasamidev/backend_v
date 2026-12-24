@@ -5,6 +5,7 @@ from telegram import InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.ext import ContextTypes
 
 from apps.bot.services.formatting import fa_decimal_amount, fa_number
+from apps.bot.services.menu import reply_main_menu
 from apps.bot.services.registration import get_or_create_telegram_user
 from apps.referral.services.rewards import wallet_summary
 
@@ -44,5 +45,7 @@ async def show_wallet(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if query:
         await query.edit_message_text(text, reply_markup=keyboard)
+    elif summary is not None:
+        await reply_main_menu(update.message, update.effective_user.id, text)
     else:
         await update.message.reply_text(text)
