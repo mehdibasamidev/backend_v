@@ -37,6 +37,9 @@ class TelegramProfile(models.Model):
     # Blank means "not waiting for anything in particular".
     awaiting_action = models.CharField(max_length=100, blank=True)
 
+    # None means this keyboard has not yet been sent successfully.
+    menu_has_gifts = models.BooleanField(null=True, editable=False)
+
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

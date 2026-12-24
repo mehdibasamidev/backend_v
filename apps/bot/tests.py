@@ -16,7 +16,7 @@ from apps.bot.models import TelegramBroadcast, TelegramProfile
 from apps.bot.services.bot_app import build_application
 from apps.bot.services.broadcast import _gift_delivery_payload, deliver_broadcasts, queue_due_gift_announcements
 from apps.bot.services.keyboards import GIFT_BUTTON, main_reply_keyboard
-from apps.bot.services.menu import _has_gifts, reply_main_menu
+from apps.bot.services.menu import _menu_state, refresh_reply_keyboard, reply_main_menu
 from apps.bot.handlers.wallet import show_wallet
 from apps.bot.handlers.plans import show_plan_list
 from apps.vpn.models import GiftRedemption, VpnPlan
@@ -105,7 +105,7 @@ class GiftAnnouncementTests(TestCase):
         self.plan.save(update_fields=["available_from"])
         self.assertEqual(eligible_gift_plans(self.user), [self.plan])
         self.assertEqual(eligible_gift_plans(self.claimed), [])
-        self.assertTrue(_has_gifts(101))
+        self.assertTrue(_menu_state(101)[1])
         keyboard = main_reply_keyboard(has_gifts=True)
         self.assertIn(GIFT_BUTTON, [button.text for row in keyboard.keyboard for button in row])
         queue_due_gift_announcements()
@@ -113,7 +113,7 @@ class GiftAnnouncementTests(TestCase):
         GiftRedemption.objects.create(
             user=self.user, plan_key=self.plan.pk, plan_name=self.plan.name,
         )
-        self.assertFalse(_has_gifts(101))
+        self.assertFalse(_menu_state(101)[1])
         self.assertIsNone(_gift_delivery_payload(self.plan.pk, 101))
         self.assertNotIn(GIFT_BUTTON, [button.text for row in main_reply_keyboard().keyboard for button in row])
 
@@ -128,7 +128,42 @@ class GiftAnnouncementTests(TestCase):
         self.plan.save()
         queue_due_gift_announcements()
         self.assertFalse(TelegramBroadcast.objects.exists())
-        self.assertFalse(_has_gifts(101))
+        self.assertFalse(_menu_state(101)[1])
+
+    def test_first_plans_interaction_sends_silent_keyboard_and_retries_on_error(self):
+        message = SimpleNamespace(reply_text=AsyncMock())
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=101, type="private"),
+            effective_user=SimpleNamespace(id=101, username=None, first_name="User"),
+            message=message, callback_query=None,
+        )
+        send = AsyncMock(side_effect=[NetworkError("offline"), None])
+        context = SimpleNamespace(bot=SimpleNamespace(send_message=send))
+        async_to_sync(show_plan_list)(update, context)
+        self.assertTrue(message.reply_text.call_args.kwargs["reply_markup"].inline_keyboard)
+        async_to_sync(refresh_reply_keyboard)(update, context)
+        self.recipient.refresh_from_db()
+        self.assertIsNone(self.recipient.menu_has_gifts)
+        async_to_sync(refresh_reply_keyboard)(update, context)
+        self.assertTrue(send.call_args.kwargs["disable_notification"])
+        keyboard = send.call_args.kwargs["reply_markup"]
+        self.assertIs(keyboard.is_persistent, False)
+        self.assertIs(keyboard.one_time_keyboard, False)
+        self.recipient.refresh_from_db()
+        self.assertIs(self.recipient.menu_has_gifts, False)
+        async_to_sync(refresh_reply_keyboard)(update, context)
+        self.assertEqual(send.await_count, 2)
+
+    def test_keyboard_refresh_skips_groups_and_inactive_or_pending_users(self):
+        send = AsyncMock()
+        context = SimpleNamespace(bot=SimpleNamespace(send_message=send))
+        for user_id, chat_type in [(101, "group"), (103, "private"), (104, "private")]:
+            update = SimpleNamespace(
+                effective_chat=SimpleNamespace(id=user_id, type=chat_type),
+                effective_user=SimpleNamespace(id=user_id),
+            )
+            async_to_sync(refresh_reply_keyboard)(update, context)
+        send.assert_not_awaited()
 
     def test_wallet_and_plans_only_send_the_requested_reply(self):
         message = SimpleNamespace(reply_text=AsyncMock())
@@ -139,12 +174,14 @@ class GiftAnnouncementTests(TestCase):
         )
         context = SimpleNamespace(bot=SimpleNamespace(send_message=AsyncMock()))
         async_to_sync(show_wallet)(update, context)
+        async_to_sync(refresh_reply_keyboard)(update, context)
         message.reply_text.assert_awaited_once()
         keyboard = message.reply_text.call_args.kwargs["reply_markup"]
         self.assertIs(keyboard.is_persistent, False)
         self.assertIs(keyboard.one_time_keyboard, False)
         message.reply_text.reset_mock()
         async_to_sync(show_plan_list)(update, context)
+        async_to_sync(refresh_reply_keyboard)(update, context)
         message.reply_text.assert_awaited_once()
         self.assertTrue(message.reply_text.call_args.kwargs["reply_markup"].inline_keyboard)
         context.bot.send_message.assert_not_awaited()
@@ -168,6 +205,13 @@ class GiftAnnouncementTests(TestCase):
         GiftRedemption.objects.create(
             user=self.user, plan_key=self.plan.pk, plan_name=self.plan.name,
         )
-        async_to_sync(reply_main_menu)(message, 101, "Welcome")
-        keyboard = message.reply_text.call_args.kwargs["reply_markup"]
+        update = SimpleNamespace(
+            effective_chat=SimpleNamespace(id=101, type="private"),
+            effective_user=SimpleNamespace(id=101),
+        )
+        bot.send_message.reset_mock()
+        async_to_sync(refresh_reply_keyboard)(update, SimpleNamespace(bot=bot))
+        bot.send_message.assert_awaited_once()
+        self.assertTrue(bot.send_message.call_args.kwargs["disable_notification"])
+        keyboard = bot.send_message.call_args.kwargs["reply_markup"]
         self.assertNotIn(GIFT_BUTTON, [button.text for row in keyboard.keyboard for button in row])

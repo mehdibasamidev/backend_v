@@ -2,7 +2,7 @@ import asyncio
 import logging
 
 from django.conf import settings
-from telegram import BotCommand, BotCommandScopeAllPrivateChats
+from telegram import BotCommand, BotCommandScopeAllPrivateChats, Update
 from telegram.error import TelegramError
 from telegram.ext import (
     Application,
@@ -10,6 +10,7 @@ from telegram.ext import (
     CommandHandler,
     CallbackQueryHandler,
     MessageHandler,
+    TypeHandler,
     filters,
 )
 
@@ -26,6 +27,7 @@ from apps.bot.handlers import (
 )
 from apps.bot.services.bot_settings import arecord_running_bot
 from apps.bot.services.keyboards import GIFT_MENU_ROW, MENU_ROWS, REFERRAL_BUTTON_PATTERN
+from apps.bot.services.menu import refresh_reply_keyboard
 from apps.bot.services.polling_health import PollingRequest
 
 
@@ -307,6 +309,8 @@ def build_application(*, for_polling: bool = False) -> Application:
         )
     )
 
+    # Check after the action so registration and gift claims are already reflected.
+    application.add_handler(TypeHandler(Update, refresh_reply_keyboard), group=1)
     return application
 
 

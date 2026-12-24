@@ -15,6 +15,10 @@ from apps.bot.services.menu import inline_menu_for
 
 
 async def show_plan_list(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    # Users can open the catalog directly from Telegram's command menu.
+    # Use the regular registration policy, including the invite requirement.
+    if update.effective_chat.type == "private":
+        await sync_to_async(get_or_create_telegram_user)(update.effective_user)
     keyboard = await sync_to_async(plans_list_keyboard)()
 
     if update.callback_query:
